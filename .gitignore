@@ -1,74 +1,35 @@
-# Environments
+# Secrets and local settings
 .env
-.venv/
-venv/
-ENV/
-env/
+.env.*
+!.env.example
 
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
+.pytest_cache/
+.venv/
+venv/
 
-# Jupyter Notebook
-.ipynb_checkpoints
+# Written by the app when it runs: the history store, generated documents, run records
+data/
+output/
+/runs/
+
+# Runs of the example case, apart from the one kept as a sample
+dev/runs/*
+!dev/runs/2026-12-01_192225_sandori-foods-sample/
+
+# Sources the portfolio PDFs are built from
+docs/*.html
+
+# Files kept out of the repository
+local/
+
+# Editor and tool folders
+.claude/
+.vscode/
 
 # OS
 .DS_Store
-.DS_Store?
-._*
 Thumbs.db
 desktop.ini
-
-# Project Specific
-data/
-output/
-.gemini/
-.agent/
-.cortex/
-brain/
-
-# Secrets — never commit
-job.json
-*_job.json
-
-# Temp / debug files
-*.txt
-tmp_*.json
-test_*.py
-SESSION_HISTORY.md
-
-# Claude internal
-.claude/
-
-# Internal planning docs (personal reference only)
-
-# Run records hold company data (services/run_record.py); never commit them.
-# Only the top-level folder: dev/runs/ holds development runs on synthetic data.
-/runs/
-
-# Personal job application documents and local export bundles — never commit
-*이력서*
-*지원서*
-*포트폴리오*.pdf
-docs/Purchasing_AI_Suite_*.html
-docs/Purchasing_AI_Suite_*.zip

@@ -18,15 +18,14 @@ class Settings(BaseSettings):
     # The judge: the model that makes the judgement checks on the analysis, the purchase request
     # and the email (three calls, one per output, all with these settings). From a different
     # provider than the model that writes them (gpt-6.1-sol), so no output is judged by its own
-    # author or a model of the same family. Provisional until judge validation: Claude Haiku
-    # since 2026-10-23, after gemini-3.7-flash took 30-109 s per call and then returned 504,
-    # 503 and 429. Needs CLAUDE_API_KEY (or ANTHROPIC_API_KEY).
-    # Chosen by judge validation, 2026-10-24 (docs/judge_selection.md): Haiku thinking at high
-    # effort, its answer shaped like the scoring sheet (judge_output "schema": one JSON object with
-    # each check's evidence and verdict, enforced by structured outputs).
+    # author or a model of the same family.
+    # Needs CLAUDE_API_KEY (or ANTHROPIC_API_KEY).
+    #
+    # Chosen by judge validation on seeded faults and hand scores: Haiku thinking at high
+    # effort, its answer shaped like the scoring sheet (one JSON object with each check's
+    # evidence and verdict, enforced by structured outputs).
     judge_model: str = "claude-haiku-5-5"
     judge_effort: str = "high"
-    judge_output: str = "schema"
     # An analysis that fails a blocking code check is sent back to the analysis agent with the
     # failures, up to this many times, before any document is written (services/agents.py).
     analysis_rewrites: int = 2
@@ -46,11 +45,11 @@ class Settings(BaseSettings):
     # accepts a snapshot up to 3 days old, and the report shows its age beside the date.
     require_fresh_snapshot: bool = True
     max_snapshot_age_days: int = 3
-    # The run date the snapshot's age is measured against. Fixed for now to the day after the
-    # sample CSV's snapshot (050425.csv, 2025-04-05), so runs on that fixed past data pass the
-    # check. In production this is left unset (None) and the run date is the actual date the
-    # run is made.
-    run_date: Optional[str] = "2025-04-06"
+    # The run date the snapshot's age is measured against, and the date on the report and the
+    # purchase request. Unset, it is the actual date the run is made. Set (RUN_DATE) only to run
+    # fixed past data: the example case, whose snapshot is 2025-04-05, is run as of 2025-04-06
+    # (the case file gives that date to scripts/run_dev_case.py).
+    run_date: Optional[str] = None
     # A self-hosted model served by vLLM (OpenAI-compatible API), used for a model named
     # "local:<served model name>": the SFT base-model screening on the RTX 5090 and, later, the
     # fine-tuned analysis model on the GCP L4 VM.
@@ -60,8 +59,8 @@ class Settings(BaseSettings):
     # Run records (services/run_record.py): one JSON file per run on the server.
     run_records_enabled: bool = True
     # The quality-check document is the operator's: saved on the server beside the run record, not
-    # sent to the buyer, whose drafts carry the unresolved checks at their top
-    # (2026-10-28). True sends it with the drafts too (e.g. the public demo).
+    # sent to the buyer, whose drafts carry the unresolved checks at their top.
+    # True sends it with the drafts too (e.g. the public demo).
     deliver_evaluation_report: bool = False
     run_records_dir: str = "runs"
     # True only behind a proxy that sets X-Forwarded-For (the Cloud Run demo). On the
@@ -72,10 +71,6 @@ class Settings(BaseSettings):
     # Security: per-IP daily request limit
     rate_limit_per_day: int = 5
     
-    # Ephemeral server support: save generated files to output/temp, delete after max_age
-    use_temp_for_output: bool = False
-    temp_output_max_age_minutes: int = 5
-
     # LangSmith: Observability (tracing)
     langchain_tracing_v2: bool = False
     langchain_endpoint: str = "https://api.smith.langchain.com"
@@ -101,6 +96,6 @@ configure_tracing(settings)
 
 
 def run_date() -> date:
-    """The date of the run: settings.run_date while runs use fixed past data; in production
-    run_date is unset and this is the actual date the run is made."""
+    """The date of the run: the actual date, unless settings.run_date is set to run fixed past
+    data as of a given day."""
     return date.fromisoformat(settings.run_date) if settings.run_date else date.today()

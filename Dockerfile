@@ -1,4 +1,4 @@
-# Production Dockerfile for Cloud Run
+# Container image for Cloud Run
 FROM python:3.11-slim
 
 RUN useradd -m -u 1000 appuser
@@ -15,6 +15,6 @@ COPY --chown=appuser services ./services
 COPY --chown=appuser utils ./utils
 COPY --chown=appuser prompts ./prompts
 
-# Cloud Run: port 8080, Framer frontend calls this API
+# Cloud Run serves on port 8080
 EXPOSE 8080
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]

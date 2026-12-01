@@ -1,36 +1,34 @@
 # Purchasing Automation - Python/FastAPI
-fastapi>=0.109.0
-uvicorn[standard]>=0.27.0
-python-multipart>=0.0.6
-pydantic>=2.5.0
-pydantic-settings>=2.1.0
+# Exact versions, so that an install gives the same packages every time.
+fastapi==0.139.0
+uvicorn[standard]==0.50.1
+python-multipart==0.0.32
+pydantic==2.13.4
+pydantic-settings==2.14.2
 
 # Model APIs: OpenAI (analysis, purchase request, email), Anthropic (judge, email validator)
-openai>=1.12.0
-anthropic>=1.15.0
+openai==2.44.0
+anthropic==1.15.0
 # The Anthropic SDK's HTTP client (httpx2) decodes Brotli responses with an option older Brotli
 # releases lack; with brotli 1.0.9 every call fails as a connection error.
-brotli>=1.2.0
+brotli==1.2.0
 
-# LangChain (agents)
-langchain>=0.1.0
-langchain-openai>=0.0.5
-langchain-anthropic>=1.7.6
+# LangChain model clients and LangGraph (agents)
+langchain-core==1.7.0
+langchain-openai==1.3.3
+langchain-anthropic==1.7.6
 # Trying Gemini as an agent model (scripts/run_dev_case.py --analysis-model) needs langchain-google-genai.
-langgraph>=0.0.26
+langgraph==1.2.7
 
 # History store (documents and their metadata; no embeddings)
-chromadb>=0.4.22
+chromadb==1.5.9
 
 # PDF extraction
-pypdf>=4.0.0
-
-# CSV / data
-pandas>=2.1.0
+pypdf==6.14.2
 
 # Word output
-python-docx>=1.1.0
+python-docx==1.2.0
 
 # Env
-python-dotenv>=1.0.0
-langsmith>=0.1.0
+python-dotenv==1.2.2
+langsmith==0.14.12
