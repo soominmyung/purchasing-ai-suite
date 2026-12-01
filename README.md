@@ -8,15 +8,49 @@ and by an LLM judge before the buyer sees it.
 
 > **Portfolio (8 pages):** [English](docs/Purchasing_AI_Suite_en.pdf) · [Korean](docs/Purchasing_AI_Suite_ko.pdf)
 >
-> **One run, end to end:** one supplier's stock CSV and three history documents ([case](dev/cases/meridian_seals_walkthrough.json)), and the analysis report, purchase request and supplier email written from them, as Word and Markdown, with every check's verdict ([run](dev/runs/2026-11-19_115421_walkthrough-sample-one-record-entry-per-agent/)).
+> **One run, end to end:** [what went in and what came out](dev/README.md) for one supplier: the stock CSV and three history documents ([case](dev/cases/sandori_foods.json)), and the analysis report, purchase request and supplier email written from them, as PDF, Word and Markdown, with every check's verdict ([run](dev/runs/2026-12-01_192225_sandori-foods-sample/)).
 
 | | |
 |---|---|
 | Code and LLM roles | Code: risk, order dates and quantities, history retrieval, document assembly. LLM: reading the history, judgements, wording |
-| History retrieval | Metadata-based RAG: documents found by their supplier, item and date headers, given to the model whole; no embeddings or similarity search |
+| History retrieval | Metadata-based RAG: documents found by their supplier, item and date headers, given to the model whole; no embeddings or similarity search; a document left out is reported, not silently missed (see [History retrieval](#history-retrieval-metadata-based-rag)) |
 | Quality checks | 36 checks across the three documents (code and LLM judge); a blocking failure in the analysis, or internal data in the email, is sent back with the reasons for up to two rewrites, and review-only failures are noted in the draft |
 | Model choice | Every agent's model and effort chosen on the same inputs, scored by the checks and with every output reviewed manually (see [Model choice](#model-choice)) |
-| Time and cost | About 80 s and $0.05 for one supplier (five to seven items), all checks included: 79–85 s in four runs with no rewrite; one analysis rewrite takes it to about 130 s and $0.09 |
+| Time and cost | About 95 s and $0.05 for one supplier (five items), all checks included: 84–106 s in 13 runs with no rewrite; one analysis rewrite takes it to about 155 s and $0.09 |
+
+---
+
+## Example: one supplier, in and out
+
+**In.** A stock CSV with five items from one supplier, Sandori Foods (synthetic data, invented
+names), and three history documents: a notice that lead times are four weeks longer, a hold over
+export paperwork that the supplier says it has fixed, and new supermarket listings for one item.
+
+```csv
+SnapshotDate,2025-04-05
+
+ItemCode,ItemName,SupplierName,AvailableStock,WksToOOS
+610001,Sandori Pork Dumpling 1kg,Sandori Foods,500,10
+610002,Sandori Gochujang 1kg,Sandori Foods,2000,20
+610003,Sandori Seasoned Seaweed 40g,Sandori Foods,2400,24
+610004,Sandori Sesame Oil 320ml,Sandori Foods,2800,28
+610005,Sandori Dried Kelp 500g,Sandori Foods,4500,50
+```
+
+**Out.** Three Word drafts for the buyer, 83.8 seconds later: the analysis report, the purchase
+request for the approvers and the email to the supplier. Each picture opens the whole document.
+
+<p>
+<a href="dev/runs/2026-12-01_192225_sandori-foods-sample/analysis_report.pdf"><img src="docs/images/example_analysis_report.png" width="32%" alt="First page of the analysis report: summary and the item table with the changed lead times, risk levels and order dates highlighted"></a>
+<a href="dev/runs/2026-12-01_192225_sandori-foods-sample/purchase_request.pdf"><img src="docs/images/example_purchase_request.png" width="32%" alt="First page of the purchase request: the note for the buyer with the open questions and recommended actions, above the request itself"></a>
+<a href="dev/runs/2026-12-01_192225_sandori-foods-sample/email_draft.pdf"><img src="docs/images/example_supplier_email.png" width="32%" alt="The supplier email draft: items, quantities, requested delivery dates and the questions"></a>
+</p>
+
+The lead-time notice became 22 weeks instead of 18 for all five items, which code recalculated
+into two Critical items and earlier order dates; the listings became a larger quantity for one
+item (2,600 to 3,250); the paperwork hold, which the supplier reports fixed, became a question for
+the supplier about the checks now in place for this order. The history documents in full, every output and
+the checks' verdicts: [`dev/README.md`](dev/README.md).
 
 ---
 
@@ -47,8 +81,9 @@ and by an LLM judge before the buyer sees it.
    purchase request. Each agent gets only what it needs: the email input leaves out the stock and
    risk fields and the questions marked internal.
 7. **Document checks.** The purchase request is checked for added or altered facts; the email is
-   checked for anything internal (code and Haiku, rewritten up to twice) and then for coverage and
-   tone (judge, warnings).
+   checked for anything internal, for anything said about the supplier's past that the analysis's
+   questions do not say, and for items outside the order (code and Haiku, rewritten up to twice),
+   and then for coverage and tone (judge, warnings).
 8. **Output.** Word drafts for the buyer, each with a note at the top listing what is unresolved.
    The quality-check document and the run record stay on the server for the operator.
 
@@ -61,19 +96,41 @@ citation resolves; the judge checks that each one supports what rests on it.
 
 ---
 
+## History retrieval: metadata-based RAG
+
+Which history documents an analysis reads is decided by what each document's header says it is
+about (supplier, item, date), not by similar wording: another supplier's customs hold reads much
+like this supplier's. The design in full: [`docs/history_retrieval.md`](docs/history_retrieval.md).
+
+- **Exact on the supplier.** Only documents whose header names the supplier are used (capitals,
+  spacing and punctuation aside), so that no other supplier's history enters an analysis.
+- **Nothing left out quietly.** A document filed under a similar name (`Sandori Foods Ltd` for
+  `Sandori Foods`, a typing error) is not added, since whether it is the same supplier is for a
+  person to say; the report's opening section says how many such documents fall in the period
+  searched and under which name. Documents left out by the limit of five are counted in the report
+  too.
+- **Kept in step with the shared folder nightly**, at 23:00, the hour the stock snapshot is taken,
+  so that an analysis has the stock and the history as of the same night. A document saved during
+  the day is used from that night's sync.
+- **Every sync recorded**, one row per file, in a CSV for the year: what was added, replaced or
+  removed, what failed and why, the files that were not read because they are not PDFs, and a
+  warning on each document whose supplier is written in the less usual of two similar ways. A file
+  with a problem is recorded again every night until it is corrected.
+
+---
+
 ## Quality checks
 
 | Document | Checks | By | On failure |
 |---|---|---|---|
 | Analysis | C1–C10 (format, items, figures, citations, recalculated dates) and J1a–J8 (history stated, not distorted, applied to the right supplier and item; changes justified and sized; supplier questions free of internal data) | Code, LLM judge | Blocking: rewrite (up to 2). Warnings: note in the draft |
 | Purchase request | P1a–c (nothing added, figures as given, meaning kept), P2 (length), P3 (citations) | LLM judge, code | Note in the draft |
-| Supplier email | E1–E3 (no internal data; no past supplier problem, or when it occurred, mentioned directly, while questions about procedures for this order pass; no item outside the order) | Code, Haiku | Rewrite (up to 2), then note |
-| | E4–E7 (every point asked, no repeat, earliest dispatch asked, tone of a request) | LLM judge | Note in the draft |
+| Supplier email | E1–E3 (no internal data; nothing said about the supplier's past beyond what the questions passed on say; no item outside the order) | Code, Haiku | Rewrite (up to 2), then note |
+| | E4–E7 (every point asked, no repeat, earliest dispatch asked, tone of a request, without blame) | LLM judge | Note in the draft |
 
-Definitions: [`docs/eval_rubric.md`](docs/eval_rubric.md) · Model I/O examples and safeguards (Korean): [`docs/pipeline_io_and_checks.md`](docs/pipeline_io_and_checks.md). Check ids were renumbered on 29 Oct 2026;
-records written before use the old ids (mapping: `LEGACY_IDS` in `services/quality_checks.py`).
+Definitions: [`docs/eval_rubric.md`](docs/eval_rubric.md) · Model I/O examples and safeguards (Korean): [`docs/pipeline_io_and_checks.md`](docs/pipeline_io_and_checks.md).
 
-**The judge was validated before use** ([`docs/judge_selection.md`](docs/judge_selection.md)):
+**The judge was validated before use:**
 on 51 samples (49 with a fault, 2 without) it caught 93.9% of the faults, with 3.9% of verdicts
 changing between runs, and 8.0% false alarms on 89 hand-scored verdicts of six other outputs.
 
@@ -82,15 +139,19 @@ changing between runs, and 8.0% false alarms on 89 hand-scored verdicts of six o
 ## Model choice
 
 Each agent's model was chosen on fixed inputs, scored by the checks above, with every output
-reviewed manually:
+reviewed manually. The sample was sized to the decision: with 25 inputs per setting, two settings
+that differ by about six outputs or more are told apart on the counts alone, and the candidates
+ruled out differed by that much or more, so the comparison was not enlarged further. Where the
+counts were close, the choice was made by reading every output for its quality, together with
+time and cost.
 
-| Agent | Chosen | Compared with | Record |
-|---|---|---|---|
-| Analysis | `gpt-6.1-sol`, medium effort | `gpt-4o`, `gpt-6-luna`, `claude-sonnet-5-5`, Gemini Flash (7 models, 9 settings) | [`analysis_model_selection.md`](docs/analysis_model_selection.md) |
-| Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | [`judge_selection.md`](docs/judge_selection.md) |
-| Purchase request | `gpt-6.1-sol`, low effort | `gpt-4o`, `gpt-5.4-mini`, `gpt-6-luna` at several efforts | [`approval_model_selection.md`](docs/approval_model_selection.md) |
-| Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | [`email_model_selection.md`](docs/email_model_selection.md) |
-| Email validator | `claude-haiku-5-5`, medium effort | `gpt-4o-mini`, Haiku low and high | [`email_model_selection.md`](docs/email_model_selection.md) |
+| Agent | Chosen | Compared with | Sample | What it showed |
+|---|---|---|---|---|
+| Analysis | `gpt-6.1-sol`, medium effort | `gpt-4o`, `gpt-6-luna`, `claude-sonnet-5-5`, Gemini Flash (7 models, 9 settings) | 2 cases, 2–4 runs per setting | `gpt-4o` ruled out: none of its 4 first answers passed, and its recalculated figures were wrong. The settings left in each passed 4 of 4, so the choice was made on how specific their questions and actions were, and on cost. On the 25 evaluation cases the chosen model's first answer passed every blocking check in 24 |
+| Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | 51 samples (49 with a fault), each judged 3 times; 89 hand-scored verdicts on 6 other outputs | The only setting inside all three limits set before the runs (faults caught at least 90%, verdicts changing between runs at most 5%, false alarms at most 10%): 93.9%, 3.9% and 8.0% |
+| Purchase request | `gpt-6.1-sol`, low effort | `gpt-4o`, `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | `gpt-4o` and `gpt-5.4-mini` ruled out: 22 and 18 of 25 outputs with an issue, against 7 and 2 for `gpt-6.1-sol` in the same round. In the final round low and medium effort had 1 and 0; with the quality level on reading, low was chosen as faster and cheaper |
+| Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | `gpt-5.4-mini` ruled out: 6–7 of 25 emails with an issue, against 0. `gpt-6-luna` had 0–3; between the two the choice was made on reading, on how each asks about a supplier's past problem |
+| Email validator | `claude-haiku-5-5`, medium effort | `gpt-4o-mini`, Haiku low and high | 13 real and 64 planted faults; 162 clean emails | Clean emails failed: 8 of 162 (4.9%), against 55 (34%) for `gpt-4o-mini`; all 13 real faults caught |
 
 ---
 
@@ -105,6 +166,15 @@ Gemma 4 12B was served with vLLM on one RTX 5090 and fine-tuned with QLoRA SFT
 - **The model is not good enough:** on the 25 evaluation cases the untuned model passed every
   blocking check in 14, against 24 for `gpt-6.1-sol`; every fine-tuned adapter did worse (3–10).
   Production stays on `gpt-6.1-sol`.
+
+---
+
+## MCP servers: built, not used in the pipeline
+
+Two MCP servers were built and tested: one for the history retrieval, one for the stock
+figures, each a thin layer over the pipeline's own code. The pipeline does not call them. With a
+tool, the model decides what is looked up, and a lookup it leaves out leaves no trace; here code
+fixes the order of retrieval and calculation, so no history is skipped.
 
 ---
 
@@ -153,15 +223,16 @@ Or with Docker: `docker build -t purchasing-ai .` then `docker run -p 8080:8080 
 **History documents.** Upload PDFs to `POST /api/ingest/history` (or a ZIP to `/api/ingest/history/zip`).
 Each document starts with header lines that say what it is about: `Supplier:`, `Item:`,
 `ItemCode:`, `Date:`. A supplier only means the whole supplier; supplier and item, that item from
-that supplier; item only, the item whoever supplies it. So a supplier's analysis gets its own
-documents and those about its items whoever supplies them, never a document naming another
+that supplier. So a supplier's analysis gets its own documents, never a document naming another
 supplier, even about the same item. Names and codes match whatever their capitals, spacing and
-punctuation (`Meridian Seals` and `MERIDIAN-SEALS` are one supplier). The date is read in the usual
+punctuation (`Sandori Foods` and `SANDORI-FOODS` are one supplier). The date is read in the usual
 written forms (`2025-04-05`, `5 April 2025`, `5 Apr 2025`, `April 5, 2025`, `05/04/2025`,
 `2025.04.05`); figures alone are read day first, as in the UK. On the company server, a shared
 folder is kept in sync instead (`/api/ingest/history/folder`), indexing whole PDF text and header
 metadata regardless of subfolder layout and updating only new, changed or deleted files via SHA-256
-hash comparison.
+hash comparison, with every run recorded in `history_sync_<year>.csv`
+(`python scripts/sync_history_folder.py --root <folder> --api <service>/api/ingest`, scheduled
+nightly at 23:00).
 
 **Stock CSV.** Upload to `POST /api/run` (or `/api/run/stream` for progress events), with the `X-API-Key`
 header:
@@ -176,16 +247,25 @@ ItemCode,ItemName,SupplierName,AvailableStock,WksToOOS
 - `AvailableStock`: on hand + on order − committed (SAP Business One `OITW`).
 - `WksToOOS`: available stock ÷ average weekly sales over the previous four months.
 - The snapshot date comes from the `SnapshotDate` line, or else from a DDMMYY date in the file name
-  (`050425.csv`). A snapshot more than three days old is refused (`max_snapshot_age_days`; the
-  sample's run date is fixed in `config.py` so it passes).
+  (`Urgent_Stock_050425.csv`). A snapshot more than three days old is refused
+  (`max_snapshot_age_days`), counted from the actual date of the run. The example case's snapshot is
+  from 2025: `scripts/run_dev_case.py` runs it as of the date in the case file, and to upload it
+  through the API, set `RUN_DATE=2025-04-06`.
 
-A sample is in [`050425.csv`](050425.csv). Development cases with history documents are in
-[`dev/cases/`](dev/cases/); `python scripts/run_dev_case.py dev/cases/kestrel_components.json --label "…"`
-runs one through the whole pipeline and records it under `dev/runs/`; a sample record of that case:
-[`dev/runs/2026-11-19_115421_kestrel-sample-one-record-entry-per-agent/`](dev/runs/2026-11-19_115421_kestrel-sample-one-record-entry-per-agent/).
+A case with a stock CSV and history documents is in
+[`dev/cases/sandori_foods.json`](dev/cases/sandori_foods.json); `python scripts/run_dev_case.py dev/cases/sandori_foods.json --label "…"`
+runs it through the whole pipeline and records it under `dev/runs/`; a recorded run of that case:
+[`dev/runs/2026-12-01_192225_sandori-foods-sample/`](dev/runs/2026-12-01_192225_sandori-foods-sample/).
+
+**Tests.** `pip install -r requirements-dev.txt`, then `python -m pytest`: 142 tests in about ten
+seconds, with no model call and nothing written outside temporary folders. They cover the figures
+code works out from the stock CSV, the code checks (a fault planted for each of C1 to C10), history
+retrieval, the shared-folder sync and its log, the check on the supplier email, and the run from
+CSV to the documents returned
+([`tests/`](tests/)).
 
 **Main settings** (`config.py`, overridable by environment variables): `judge_model`,
-`judge_effort`, `judge_output`, `analysis_rewrites`, `history_window_months`, `history_docs_per_scope`,
+`judge_effort`, `analysis_rewrites`, `history_window_months`, `history_docs_per_scope`,
 `langsmith_hide_content`, `deliver_evaluation_report`. Agent models and efforts are in
 `services/agents.py` (`AGENT_MODELS`, `AGENT_EFFORT`); every run records them with one entry per
 agent, the three judges included.
@@ -203,11 +283,10 @@ Every file, folder by folder: [`FILES.md`](FILES.md).
 | `services/` | `agents` (LangGraph graph and agents), `quality_checks` (code checks and judge), `documents` (document assembly), `item_grouping` (risk, dates, quantities), `vector_store` and `history_folder` (history store and shared-folder sync), `run_record`, `security` |
 | `utils/` | CSV parsing and validation, PDF reading, Word output |
 | `prompts/` | The prompts in use; each run record stores a SHA-256 of every prompt as loaded and a short hash of the whole set (`prompt_version`), and development runs keep the full text |
-| `scripts/` | Model comparisons, judge validation, dev runs, SFT and serving experiments |
-| `eval_data/`, `eval_results/` | Evaluation scenarios, judge calibration samples and hand scores; raw results of every comparison |
-| `dev/` | Development cases (kept apart from the evaluation set) and two recorded runs |
-| `docs/` | Quality checks, model selection records, serving measurement, portfolio (English and Korean PDFs) |
-| `mcp_servers/` | History and replenishment MCP servers, built and tested but not used in the pipeline |
+| `scripts/` | `run_dev_case` (one case through the whole pipeline, recorded) and `sync_history_folder` (keeps the history store in step with the shared folder) |
+| `tests/` | Tests of everything code does around the models: figures, code checks, history retrieval, the sync, the API |
+| `dev/` | A worked example: one case and its recorded run |
+| `docs/` | Quality checks, stock figures, history retrieval, model input and output examples, serving and fine-tuning measurements, portfolio (English and Korean PDFs) |
 
 ## Tech stack
 

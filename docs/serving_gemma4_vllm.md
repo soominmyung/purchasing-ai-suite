@@ -1,6 +1,6 @@
 # Self-hosted serving with vLLM: Gemma 4 12B, bf16 against fp8
 
-A self-contained record of the serving measurement made on 2026-10-26: what was served, on what
+A self-contained record of the serving measurement: what was served, on what
 data, how quality and speed were measured, and what came out. It is the serving half of the
 self-hosting question; the model half is summarised in section 8.
 
@@ -42,16 +42,15 @@ The question of whether an open model is good enough for the role is answered se
 | Engine | vLLM `v0.31.0` (Docker image `vllm/vllm-openai:v0.31.0`), OpenAI-compatible API |
 | GPU | NVIDIA RTX 5090, 32 GB (Windows holds about 1.6 GB) |
 | Variants | **bf16** (`--dtype bfloat16`); **fp8** (the same, plus `--quantization fp8`: weights quantized to fp8 when loaded) |
-| Server flags | `--max-model-len 16384 --gpu-memory-utilization 0.92 --seed 0` (`scripts/serve_local_model.ps1`) |
+| Server flags | `--max-model-len 16384 --gpu-memory-utilization 0.92 --seed 0` |
 | Decoding | temperature 0, thinking off (`enable_thinking: false`), as the pipeline calls it |
 | How the pipeline calls it | the production analysis code path, with the analysis model set to `local:gemma-4-12b-it` (`services/agents._llm`, `config.local_llm_url`) |
 
 ## 3. The data
 
-**The 25 evaluation cases** that every model in this project was compared on. None was used in training.
+**The 25 evaluation cases** the open models and the production analysis model were scored on. None was used in training.
 
-- **Two sets:** 20 generated cases (`eval_data/eval_scenarios.jsonl`) and 5 held-out cases
-  (`eval_data/holdout_scenarios.jsonl`).
+- **Two sets:** 20 generated cases and 5 held-out cases.
 - **Types:**
   - clean (5), no history (2), ambiguous attribution (3);
   - a clear supplier incident (3), a clear item incident (3);
@@ -89,7 +88,7 @@ answer was scored by the production checks (`services/quality_checks.evaluate_an
     estimate to be confirmed), and no item the reason applies to is left out;
   - J4: figures quoted in the text match the figures after the changes;
   - J5: questions marked for the supplier reveal nothing internal.
-- **The judge was validated before use** (`docs/judge_selection.md`): it caught 93.9% of 51 seeded
+- **The judge was validated before use:** it caught 93.9% of 51 seeded
   faults, with 8.0% false alarms on 89 hand-scored verdicts.
 - **Verdict:** ready only if every blocking check passed.
 
@@ -101,7 +100,7 @@ temperature 0, least of all under batching.
 ## 5. How speed and memory were measured
 
 - **Memory:** vLLM's own start-up report of the memory taken by weights and runtime.
-- **Throughput** (`scripts/bench_vllm.py`):
+- **Throughput:**
   - **requests:** the same production requests, one warm-up request, then 1, 2, 4, 8 and 16
     concurrent requests;
   - **load:** 8 requests at levels 1–4, 16 at level 8, 32 at level 16;
@@ -186,15 +185,5 @@ At bf16 the model does not fit a 24 GB L4; at fp8 it does, with room for the KV 
   per second across 16 requests.
 - **The model side is not.** The same checks put the best open model at 13–15 of 25 against Sol's
   24, and fine-tuning did not close the gap.
-- **So production stays on `gpt-6.1-sol` for now** (decided 2026-10-26), and serving is
+- **So production stays on `gpt-6.1-sol` for now**, and serving is
   the measured option if an open model closes the gap.
-
-## 9. Files and how to repeat it
-
-| What | Where |
-|---|---|
-| Serve one model | `scripts/serve_local_model.ps1 -Model google/gemma-4-12B-it -Name gemma-4-12b-it [-Extra "--quantization","fp8"]` |
-| The whole comparison (bf16 then fp8: quality, then throughput) | `scripts/serve_quant_compare.ps1` |
-| Quality runs | `scripts/screen_base_models.py --model local:gemma-4-12b-it --tag serve-bf16 --workers 6`; tables from `scripts/report_sft_results.py` |
-| Throughput | `scripts/bench_vllm.py --model gemma-4-12b-it --label gemma4-12b-bf16` |
-| Results | `eval_results/serving_bench_gemma4-12b-{bf16,fp8}.json`; `eval_results/sft_screen_gemma-4-12b-it_{fac-rule,serve-bf16,serve-fp8}.jsonl` (bf16 run 1 is the screening run, tag `fac-rule`) |

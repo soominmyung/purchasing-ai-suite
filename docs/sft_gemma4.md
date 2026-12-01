@@ -2,7 +2,7 @@
 
 Korean translation: [below](#한국어).
 
-**2026-10-25 and 26.** Whether a self-hosted open-weight model can take `gpt-6.1-sol`'s place as
+Whether a self-hosted open-weight model can take `gpt-6.1-sol`'s place as
 the analysis agent: the training data, what one training example is, the training and the result.
 The analysis call receives the most company data (every item's figures and every history
 document), so serving it in-house would keep that data away from model companies.
@@ -37,16 +37,16 @@ invented supplier  ->  production preprocessing  ->  gpt-6.1-sol answers  ->  pr
 (117 scenarios)        (code works out figures)      (production prompt)      (98 of 116 pass)
 ```
 
-1. **Invent the situations** (`scripts/generate_sft_scenarios.py`). 117 made-up suppliers. Each
+1. **Invent the situations.** 117 made-up suppliers. Each
    has 2–6 items in stock and 0–11 history documents: emails, notices, incident reports and the
    like (598 documents in all). The stock figures are set in code to fit the scenario's type; the
    names and document texts are written by `gpt-6.1-sol`. No supplier or product name appears in
    the evaluation cases.
-2. **Turn each into the production input** (`scripts/eval_scenarios.py`, `preprocess`). The stock
+2. **Turn each into the production input.** The stock
    rows go through the same preprocessing as a real stock CSV, so the risk level, gap, order and
    delivery dates and suggested quantity are what production code would work out. The model is
    given these figures; it does not calculate them.
-3. **Get the answer to copy** (`scripts/build_sft_teacher_data.py`). `gpt-6.1-sol`, the production
+3. **Get the answer to copy.** `gpt-6.1-sol`, the production
    analysis model (medium effort), answers each scenario once with the production prompt
    (`prompts/analysis.md`). This is the answer the open model is trained to reproduce, the
    "teacher" answer.
@@ -99,7 +99,7 @@ user message
 │                                         (lead time 18 weeks)."
 └─ history[]              the scenario's documents, numbered (0–11)
    ├─ id                  the number the answer cites
-   ├─ supplier            header: the supplier it is about ("" = any supplier of the items)
+   ├─ supplier            header: the supplier it is about
    ├─ items, item_codes   header: the items it is about ([] = the whole supplier)
    ├─ date                header: document date
    └─ text                the document body
@@ -190,8 +190,7 @@ message only. A typical example is about 4,800 prompt tokens and 2,000 answer to
 ## 3. Training
 
 QLoRA (base in 4-bit, LoRA rank 16 on the language model's attention and MLP layers), learning
-rate 2e-4, 3 epochs, the checkpoint with the lowest validation loss, on one RTX 5090
-(`scripts/train_sft.py`). A learning curve: 25, 50 and 85 training examples (each size contains
+rate 2e-4, 3 epochs, the checkpoint with the lowest validation loss, on one RTX 5090. A learning curve: 25, 50 and 85 training examples (each size contains
 the smaller ones), two seeds each, six runs.
 
 | Training examples | Validation loss (mean of two seeds) |
@@ -222,19 +221,11 @@ but not which one may name the gap.
 
 ## 5. Decision
 
-The analysis agent stays on `gpt-6.1-sol` (decided 2026-10-26). Serving was measured as feasible
+The analysis agent stays on `gpt-6.1-sol`. Serving was measured as feasible
 (`docs/serving_gemma4_vllm.md`), but the open model, untuned or fine-tuned, falls short on the same
 checks that chose every production model. A possible next step, not tried: train on the base
 model's own passing outputs with their reasoning (rejection-sampling fine-tuning), aimed at both
 the arithmetic after a change and the field mix-up.
-
-## Files
-
-| What | Where |
-|---|---|
-| Scenarios, teacher answers, validation and generalisation sets | `training_data/sft/` |
-| Scripts | `scripts/generate_sft_scenarios.py`, `scripts/build_sft_teacher_data.py`, `scripts/train_sft.py`, `scripts/train_learning_curve.ps1`, `scripts/screen_base_models.py`, `scripts/report_sft_results.py` |
-| Evaluation outputs | `eval_results/sft_screen_*.jsonl` |
 
 ---
 
@@ -242,7 +233,7 @@ the arithmetic after a change and the field mix-up.
 
 ## Gemma 4 12B 분석 에이전트 파인튜닝
 
-**2026-10-25~26.** 자체 호스팅하는 오픈웨이트 모델이 분석 에이전트 자리에서 `gpt-6.1-sol`을 대신할 수
+자체 호스팅하는 오픈웨이트 모델이 분석 에이전트 자리에서 `gpt-6.1-sol`을 대신할 수
 있는지 검토한 기록입니다. 학습 데이터, 학습 예시 하나의 구성, 학습, 결과 순으로 적습니다. 분석 호출은
 회사 데이터를 가장 많이 받습니다(모든 품목의 수치와 모든 이력 문서). 사내에서 서빙하면 이 데이터를
 모델 회사에 보내지 않아도 됩니다.
@@ -275,14 +266,14 @@ Ministral은 변경한 수치를 거의 전부 틀렸습니다.
 (시나리오 117개)    (코드가 수치 계산)       (운영 프롬프트)         (116건 중 98건 통과)
 ```
 
-1. **상황 만들기** (`scripts/generate_sft_scenarios.py`). 가상 공급업체 117개를 만들었습니다. 각각 재고
+1. **상황 만들기.** 가상 공급업체 117개를 만들었습니다. 각각 재고
    품목 2~6개와 이력 문서 0~11개(이메일, 공지, 사고 보고서 등, 총 598개)를 가집니다. 재고 수치는
    시나리오 유형에 맞게 코드가 정하고, 이름과 문서 본문은 `gpt-6.1-sol`이 씁니다. 평가 케이스에 나오는
    공급업체명이나 제품명은 쓰지 않았습니다.
-2. **운영 입력으로 바꾸기** (`scripts/eval_scenarios.py`, `preprocess`). 재고 행을 실제 재고 CSV와 같은
+2. **운영 입력으로 바꾸기.** 재고 행을 실제 재고 CSV와 같은
    전처리에 통과시킵니다. 그래서 위험도, 재고 공백, 발주일과 입고일, 권장 수량이 운영 코드가 계산하는
    값과 같습니다. 모델은 이 수치를 받기만 하고 직접 계산하지 않습니다.
-3. **따라 배울 답 받기** (`scripts/build_sft_teacher_data.py`). 운영 분석 모델인 `gpt-6.1-sol`(medium
+3. **따라 배울 답 받기.** 운영 분석 모델인 `gpt-6.1-sol`(medium
    effort)이 운영 프롬프트(`prompts/analysis.md`)로 시나리오마다 한 번 답합니다. 오픈 모델이 그대로
    재현하도록 학습할 답, 즉 "교사" 답변입니다.
 4. **좋은 답만 남기기.** 모든 답변을 운영 검사로 채점합니다. 코드 검사 C1~C10, 그다음 judge
@@ -333,7 +324,7 @@ user message
 │                                         (lead time 18 weeks)."
 └─ history[]              시나리오의 이력 문서, 번호를 붙여서(0~11개)
    ├─ id                  답변이 인용하는 번호
-   ├─ supplier            헤더: 문서가 다루는 공급업체("" = 공급업체 무관, 그 품목 전체)
+   ├─ supplier            헤더: 문서가 다루는 공급업체
    ├─ items, item_codes   헤더: 문서가 다루는 품목([] = 공급업체 전체)
    ├─ date                헤더: 문서 날짜
    └─ text                문서 본문
@@ -422,7 +413,7 @@ Assistant 메시지(축약):
 ### 3. 학습
 
 QLoRA(베이스 4비트, 언어 모델의 어텐션·MLP 레이어에 LoRA rank 16), 학습률 2e-4, 3 epoch, 검증 손실이
-가장 낮은 체크포인트, RTX 5090 한 장(`scripts/train_sft.py`). 학습 곡선을 보기 위해 학습 예시 25, 50,
+가장 낮은 체크포인트, RTX 5090 한 장. 학습 곡선을 보기 위해 학습 예시 25, 50,
 85건(큰 세트가 작은 세트를 포함), 시드 2개씩, 총 6회 학습했습니다.
 
 | 학습 예시 수 | 검증 손실 (시드 2개 평균) |
@@ -452,15 +443,7 @@ QLoRA(베이스 4비트, 언어 모델의 어텐션·MLP 레이어에 LoRA rank 
 
 ### 5. 결정
 
-분석 에이전트는 `gpt-6.1-sol`을 유지합니다(2026-10-26 결정). 서빙은 가능한 것으로 측정됐지만
+분석 에이전트는 `gpt-6.1-sol`을 유지합니다. 서빙은 가능한 것으로 측정됐지만
 (`docs/serving_gemma4_vllm.md`), 오픈 모델은 튜닝 전이든 후든 모든 운영 모델을 고른 바로 그 검사에서
 기준에 못 미칩니다. 시도하지 않은 다음 단계: 베이스 모델이 직접 낸 통과 답변을 추론 과정과 함께 학습하는
 방법(rejection-sampling fine-tuning). 변경 후 계산과 필드 혼동을 함께 겨냥합니다.
-
-### 파일
-
-| 내용 | 위치 |
-|---|---|
-| 시나리오, 교사 답변, 검증·일반화 세트 | `training_data/sft/` |
-| 스크립트 | `scripts/generate_sft_scenarios.py`, `scripts/build_sft_teacher_data.py`, `scripts/train_sft.py`, `scripts/train_learning_curve.ps1`, `scripts/screen_base_models.py`, `scripts/report_sft_results.py` |
-| 평가 출력 | `eval_results/sft_screen_*.jsonl` |

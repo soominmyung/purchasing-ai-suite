@@ -15,8 +15,9 @@ calculates them. These are the `items` fields of the analysis input (see `docs/s
 
 The figures are as of the snapshot date because `WksToOOS` is true only on that day: counted from
 the run date, a stock that lasts four weeks would be given dates as if it still had four weeks left
-days later. The three-day limit keeps that difference small. The sample data fixes the run date
-(`run_date` in `config.py`) so the 2025 sample still passes; in production it is the actual date.
+days later. The three-day limit keeps that difference small. The run date is the actual date; only
+the example case, whose snapshot is from 2025, is run as of a given day (`run_date` in its case
+file, or `RUN_DATE` for the API).
 
 ## Inputs and constants
 
@@ -103,8 +104,8 @@ A proposed quantity change replaces the suggested quantity with the proposed one
 
 수치를 기준일로 계산하는 이유는 `WksToOOS`가 그날에만 맞는 값이기 때문입니다. 실행일로 계산하면, 며칠이
 지나 실제로는 덜 남은 재고를 여전히 4주 남은 것처럼 날짜를 잡게 됩니다. 3일 제한은 그 차이를 작게
-유지합니다. 샘플 데이터는 2025년 샘플이 통과하도록 실행일을 고정해 두었고(`config.py`의 `run_date`),
-운영에서는 실제 날짜입니다.
+유지합니다. 실행일은 실제 날짜입니다. 기준일이 2025년인 예시 사례를 돌릴 때만 실행일을 지정합니다(사례
+파일의 `run_date`, API로 돌릴 때는 `RUN_DATE`).
 
 ### 입력과 상수
 
