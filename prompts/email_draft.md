@@ -24,11 +24,11 @@ requests:
 - Unless a request adds something the list does not say, refer to the items, quantities and dates as
   those in the list above rather than writing them out again.
 - For each of points_to_clarify, write one question that gets that information from the supplier,
-  in the style of this email; keep a point's wording where it suits that style. Whatever a point
-  says, the question says nothing about a problem the supplier had before or when: where it comes
-  from such a problem, it concerns the related steps of this order, so that the supplier reads it
-  as an ordinary question about how the order will proceed. Name only the items in items: leave
-  out every item in other_items, also where a point mentions it.
+  in the style of this email; keep a point's wording where it suits that style. Where a point
+  refers to a problem the supplier had before, the question may refer to it as the point does,
+  adding nothing to it, and asks what applies to this order; it does not blame the supplier or
+  make the order depend on the answer. Name only the items in items: leave out every item in
+  other_items, also where a point mentions it.
 - Write the questions as polite, conversational requests to a business partner, as flowing sentences,
   not as a list; combine questions that seek the same information.
 - For the items in ask_earliest_dispatch, ask for the earliest dispatch date the supplier can offer,

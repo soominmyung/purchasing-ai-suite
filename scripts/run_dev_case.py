@@ -1,14 +1,14 @@
 """
 Run a development case (dev/cases/) and keep the record in dev/runs/.
 
-Development cases are for working on prompts and the pipeline; they are never used to
-compare models (that is the evaluation set, eval_data/). Every run is kept, with the exact
-prompt text it used, because prompts are edited in place while a version is being written.
+Every run is kept, with the exact text of every prompt it used: prompts are edited in
+place while a version is being written, so the record is what says which wording produced
+which output.
 
 Run:
-  python scripts/run_dev_case.py dev/cases/nordic_fasteners.json --label "what changed"
+  python scripts/run_dev_case.py dev/cases/sandori_foods.json --label "what changed"
       the whole pipeline once, printing each node as it finishes
-  python scripts/run_dev_case.py dev/cases/nordic_fasteners.json --label "..." \\
+  python scripts/run_dev_case.py dev/cases/sandori_foods.json --label "..." \\
          --email-only 5 --from dev/runs/<folder>
       the email agent alone, five times, on the analysis of an earlier run
 
@@ -26,7 +26,9 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from config import settings  # noqa: E402
 from services import documents, run_record  # noqa: E402
-from services.agents import AGENT_EFFORT, AGENT_MODELS, agents_used, purchasing_graph, run_email_draft_agent  # noqa: E402
+from services.agents import (  # noqa: E402
+    AGENT_EFFORT, AGENT_MODELS, agents_used, merge_update, purchasing_graph, run_email_draft_agent,
+)
 from services.item_grouping import group_by_supplier_and_recommend  # noqa: E402
 from services.prompts import prompt_texts  # noqa: E402
 from services.quality_checks import judge_prompt_texts  # noqa: E402
@@ -76,11 +78,7 @@ def full_run(case: dict, group: dict, folder: Path) -> dict:
                                                                      group["supplier"])):
         for node, update in event.items():
             print(f"{time.perf_counter() - started:6.1f}s  {node} done", flush=True)
-            for k, v in (update or {}).items():
-                if k in ("validation_log", "document_issues", "analysis_attempts"):
-                    state.setdefault(k, []).extend(v)
-                else:
-                    state[k] = v
+            merge_update(state, update)
     for name, key in DOCUMENTS:
         if not state.get(key):  # every item still Low: no purchase request or email
             continue
@@ -133,6 +131,8 @@ def main() -> None:
     if args.analysis_effort:
         AGENT_EFFORT["analysis"] = None if args.analysis_effort == "default" else args.analysis_effort
     case, group = load_case(args.case)
+    if case.get("run_date"):  # a case on fixed past data gives the day its run is taken to be made on
+        settings.run_date = case["run_date"]
     folder = new_folder(args.label)
     record = {"label": args.label, "case": case["name"], "started": datetime.now().isoformat(timespec="seconds"),
               "kind": "email only" if args.email_only else "full run",

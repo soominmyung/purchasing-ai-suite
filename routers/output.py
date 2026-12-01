@@ -1,57 +1,36 @@
-"""Serve generated .docx files for download. Temp files deleted after 5 min when use_temp_for_output."""
-import re
+"""Serve the generated .docx files saved on the server, for download."""
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Depends
 from services.security import verify_api_key
 from fastapi.responses import FileResponse
 
-from config import settings
-from utils.docx_utils import ANALYSIS_DIR, PR_DIR, EMAIL_DRAFT_DIR, EVALUATION_DIR, TEMP_DIR, cleanup_temp_output
+from utils.docx_utils import OUTPUT_DIRS
 
 router = APIRouter()
 
-_SAFE_FILENAME = re.compile(r"^(analysis_|pr_|email_draft_|evaluation_)[a-zA-Z0-9_\-\.]+\.docx$")
-_USE_TEMP = getattr(settings, "use_temp_for_output", False)
+_PREFIXES = tuple(f"{kind}_" for kind in OUTPUT_DIRS)
 
 
 def _resolve_path(filename: str) -> Path | None:
-    if not _SAFE_FILENAME.match(filename):
+    """The saved document with this name, or None. The name must be a generated document's bare
+    file name, with no folder in it, and the file found must lie inside an output folder: what is
+    checked is where the file is, not which characters its name has, so a supplier's name in any
+    language can be downloaded and a path out of the folder cannot."""
+    if ("\x00" in filename or Path(filename).name != filename
+            or not filename.startswith(_PREFIXES) or not filename.endswith(".docx")):
         return None
-    if _USE_TEMP:
-        cleanup_temp_output()
-        path = TEMP_DIR / filename
-        if path.is_file():
-            return path
-        return None
-    for directory in (ANALYSIS_DIR, PR_DIR, EMAIL_DRAFT_DIR, EVALUATION_DIR):
-        path = directory / filename
-        if path.is_file():
+    for directory in OUTPUT_DIRS.values():
+        path = (directory / filename).resolve()
+        if path.is_file() and path.is_relative_to(directory.resolve()):
             return path
     return None
-
-
-@router.get("/output/list", dependencies=[Depends(verify_api_key)])
-def list_output():
-    """
-    List generated .docx in output/temp (when use_temp_for_output), for a download list.
-    Files older than temp_output_max_age_minutes are removed before listing.
-    """
-    if not _USE_TEMP:
-        return {"files": [], "temp_expiry_minutes": 0}
-    cleanup_temp_output()
-    files = []
-    if TEMP_DIR.is_dir():
-        for f in sorted(TEMP_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            if f.is_file() and f.suffix.lower() == ".docx":
-                files.append({"filename": f.name, "created_at": f.stat().st_mtime})
-    return {"files": files, "temp_expiry_minutes": getattr(settings, "temp_output_max_age_minutes", 5)}
 
 
 @router.get("/output/download", dependencies=[Depends(verify_api_key)])
 def download_output(filename: str):
     """
-    Download a generated .docx from output/temp (when use_temp) or output/analysis|pr|email_draft.
+    Download a generated .docx from output/analysis, pr, email_draft or evaluation.
     """
     path = _resolve_path(filename)
     if not path:
@@ -59,6 +38,5 @@ def download_output(filename: str):
     return FileResponse(
         path,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        filename=filename,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        filename=filename,  # sets Content-Disposition, encoded when the name is not plain ASCII
     )

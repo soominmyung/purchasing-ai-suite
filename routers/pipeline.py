@@ -15,24 +15,23 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile, Depends
 from fastapi.responses import StreamingResponse
 from langsmith import traceable
 
-from services.security import verify_api_access
+from services.security import verify_api_access, verify_api_key
 from config import run_date, settings
 from schemas import RunPipelineRequest, RunPipelineResponse
 from utils.csv_utils import (
     SNAPSHOT_DATE_KEY, SNAPSHOT_SOURCE_KEY, SNAPSHOT_WARNINGS_KEY, SnapshotDateError, parse_csv_rows,
 )
 from utils.docx_utils import (
+    docx_filename,
     markdown_for_web,
-    save_analysis_docx,
-    save_pr_docx,
-    save_email_draft_docx,
-    save_evaluation_docx,
     markdown_to_docx_bytes,
-    _sanitize_filename,
+    save_docx,
+    unique_name_parts,
 )
 from services.item_grouping import group_by_supplier_and_recommend, screen_rows
 from services.agents import (
     agents_used,
+    merge_update,
     purchasing_graph,
 )
 from services.run_record import RunRecord, client_ip
@@ -97,134 +96,19 @@ def _run_pipeline_inner(
         raise HTTPException(status_code=400, detail=f"No row could be analysed. {reasons}")
     progress("item_grouping_done", {"count": len(groups)})
 
-    reports = []
-    requests_list = []
-    emails = []
-    evaluations = []
-
+    # What the response carries for every supplier, by kind of document
+    outputs: dict[str, list[dict[str, Any]]] = {"analysis": [], "pr": [], "email_draft": [], "evaluation": []}
+    # Each supplier's name as it appears in its file names, no two the same
+    name_parts = unique_name_parts([g["supplier"] for g in groups])
     for group in groups:
         entry = record.start_group(group)
+        # Filled in as the run goes, so that a run that fails part-way is recorded with what it reached
         final_state: dict[str, Any] = {}
         files: dict[str, str] = {}
         try:
-            snapshot_date = group["snapshot_date"]
-            supplier = group["supplier"]
-            items = group["items"]
-            safe_supplier = _sanitize_filename(supplier)
-
-            # report progress as each node of the graph finishes
-            for event in purchasing_graph.stream(
-                {
-                    "snapshot_date": snapshot_date,
-                    "supplier": supplier,
-                    "items": items,
-                    "data_issue_lines": group.get("data_issue_lines", []),
-                    "run_id": record.run_id,
-                    "iteration_count": 0,
-                    "is_valid_email": False
-                },
-                config=trace_config("Purchasing-Workflow", record.run_id, "production", supplier)
-            ):
-                # event: {node_name: {state_key: value}}
-                node_name = list(event.keys())[0]
-                progress(node_name, {"supplier": supplier})
-            
-                # keep the latest state
-                for k, v in event[node_name].items():
-                    if k in ("validation_log", "document_issues", "analysis_attempts"):  # accumulated
-                        final_state.setdefault(k, []).extend(v)
-                    else:
-                        final_state[k] = v
-
-            # --- outputs and files ---
-            report_md = final_state.get("report_md", "")
-            pr_md = final_state.get("pr_md", "")
-            email_text = final_state.get("email_md", "")
-            evaluation_md = final_state.get("evaluation_md", "")
-
-            # 0. Evaluation Report: the operator's (2026-10-28). Always saved on the server
-            # beside the run record; sent with the drafts only when deliver_evaluation_report is on.
-            evaluation_filename = f"evaluation_{snapshot_date}_{safe_supplier}_{record.run_id}.docx"
-            files["evaluation"] = evaluation_filename
-            evaluation_saved_path = save_evaluation_docx(snapshot_date, supplier, evaluation_md, run_id=record.run_id)
-            if settings.deliver_evaluation_report:
-                b64 = _read_file_base64(evaluation_saved_path)
-                evaluations.append({
-                    "snapshot_date": snapshot_date, "supplier": supplier, "markdown": evaluation_md,
-                    "checks": final_state.get("evaluation_result"),
-                    "filename": evaluation_filename, "saved_path": "" if in_memory else evaluation_saved_path,
-                    "content_base64": b64,
-                })
-                if stream_mode:
-                    progress("file_ready", {"filename": evaluation_filename, "content_base64": b64})
-
-            # 1. analysis report
-            analysis_filename = f"analysis_{snapshot_date}_{safe_supplier}_{record.run_id}.docx"
-            files["analysis"] = analysis_filename
-            if in_memory:
-                docx_bytes = markdown_to_docx_bytes(report_md)
-                b64 = base64.b64encode(docx_bytes).decode("ascii")
-                reports.append({
-                    "snapshot_date": snapshot_date, "supplier": supplier, "markdown": markdown_for_web(report_md),
-                    "filename": analysis_filename, "saved_path": "", "content_base64": b64,
-                })
-                if stream_mode:
-                    progress("file_ready", {"filename": analysis_filename, "content_base64": b64})
-            else:
-                analysis_saved_path = save_analysis_docx(snapshot_date, supplier, report_md, run_id=record.run_id)
-                reports.append({
-                    "snapshot_date": snapshot_date, "supplier": supplier, "markdown": markdown_for_web(report_md),
-                    "filename": analysis_filename, "saved_path": analysis_saved_path,
-                    "content_base64": _read_file_base64(analysis_saved_path),
-                })
-
-            # Every item still Low after the analysis: the run ended with the analysis report, whose
-            # Summary says so; no purchase request or email file
-            if not pr_md and not email_text:
-                progress("nothing_to_request", {"supplier": supplier})
-                record.finish_group(entry, final_state, files)
-                continue
-
-            # 2. purchase request
-            pr_filename = f"pr_{snapshot_date}_{safe_supplier}_{record.run_id}.docx"
-            files["pr"] = pr_filename
-            if in_memory:
-                docx_bytes = markdown_to_docx_bytes(pr_md)
-                b64 = base64.b64encode(docx_bytes).decode("ascii")
-                requests_list.append({
-                    "snapshot_date": snapshot_date, "supplier": supplier, "markdown": markdown_for_web(pr_md),
-                    "filename": pr_filename, "saved_path": "", "content_base64": b64,
-                })
-                if stream_mode:
-                    progress("file_ready", {"filename": pr_filename, "content_base64": b64})
-            else:
-                pr_saved_path = save_pr_docx(snapshot_date, supplier, pr_md, run_id=record.run_id)
-                requests_list.append({
-                    "snapshot_date": snapshot_date, "supplier": supplier, "markdown": markdown_for_web(pr_md),
-                    "filename": pr_filename, "saved_path": pr_saved_path,
-                    "content_base64": _read_file_base64(pr_saved_path),
-                })
-
-            # 3. supplier email
-            email_filename = f"email_draft_{snapshot_date}_{safe_supplier}_{record.run_id}.docx"
-            files["email_draft"] = email_filename
-            if in_memory:
-                docx_bytes = markdown_to_docx_bytes(email_text)
-                b64 = base64.b64encode(docx_bytes).decode("ascii")
-                emails.append({
-                    "snapshot_date": snapshot_date, "supplier": supplier, "text": markdown_for_web(email_text),
-                    "filename": email_filename, "saved_path": "", "content_base64": b64,
-                })
-                if stream_mode:
-                    progress("file_ready", {"filename": email_filename, "content_base64": b64})
-            else:
-                email_saved_path = save_email_draft_docx(snapshot_date, supplier, email_text, run_id=record.run_id)
-                emails.append({
-                    "snapshot_date": snapshot_date, "supplier": supplier, "text": markdown_for_web(email_text),
-                    "filename": email_filename, "saved_path": email_saved_path,
-                    "content_base64": _read_file_base64(email_saved_path),
-                })
-
+            _run_graph(group, record.run_id, progress, final_state)
+            _add_documents(group, name_parts[group["supplier"]], record.run_id, progress, in_memory,
+                           final_state, files, outputs)
         except Exception as e:
             record.finish_group(entry, final_state, files, error=e)
             raise
@@ -232,16 +116,97 @@ def _run_pipeline_inner(
 
     response = RunPipelineResponse(
         groups=groups,
-        reports=reports,
-        requests=requests_list,
-        emails=emails,
-        evaluations=evaluations,
+        reports=outputs["analysis"],
+        requests=outputs["pr"],
+        emails=outputs["email_draft"],
+        evaluations=outputs["evaluation"],
         run_id=record.run_id,
     )
-    result_dump = response.model_dump()
     if stream_mode:
-        progress("complete", {"result": result_dump})
+        progress("complete", {"result": response.model_dump()})
     return response
+
+
+def _run_graph(group: dict[str, Any], run_id: str, progress: Callable[..., None], final_state: dict[str, Any]) -> None:
+    """One supplier through the graph, reporting progress as each node finishes and keeping the
+    state the nodes return in final_state."""
+    supplier = group["supplier"]
+    for event in purchasing_graph.stream(
+        {
+            "snapshot_date": group["snapshot_date"],
+            "supplier": supplier,
+            "items": group["items"],
+            "data_issue_lines": group.get("data_issue_lines", []),
+            "run_id": run_id,
+            "iteration_count": 0,
+            "is_valid_email": False,
+        },
+        config=trace_config("Purchasing-Workflow", run_id, "production", supplier),
+    ):
+        # event: {node_name: {state_key: value}}
+        node_name = list(event.keys())[0]
+        progress(node_name, {"supplier": supplier})
+        merge_update(final_state, event[node_name])
+
+
+def _add_documents(
+    group: dict[str, Any],
+    supplier_part: str,
+    run_id: str,
+    progress: Callable[..., None],
+    in_memory: bool,
+    final_state: dict[str, Any],
+    files: dict[str, str],
+    outputs: dict[str, list[dict[str, Any]]],
+) -> None:
+    """One supplier's documents as Word files: each file name goes into files (for the run record)
+    and each document into outputs (for the response). progress does nothing unless the client is
+    streaming, so file_ready reaches only a streaming client."""
+    snapshot_date, supplier = group["snapshot_date"], group["supplier"]
+
+    def file_name(kind: str) -> str:
+        return docx_filename(kind, snapshot_date, supplier_part, run_id)
+
+    def add_draft(kind: str, text: str, text_key: str) -> None:
+        """One draft for the buyer: built in memory, or saved on the server and read back."""
+        files[kind] = file_name(kind)
+        if in_memory:
+            saved_path, b64 = "", base64.b64encode(markdown_to_docx_bytes(text)).decode("ascii")
+        else:
+            saved_path = save_docx(kind, files[kind], text)
+            b64 = _read_file_base64(saved_path)
+        outputs[kind].append({
+            "snapshot_date": snapshot_date, "supplier": supplier, text_key: markdown_for_web(text),
+            "filename": files[kind], "saved_path": saved_path, "content_base64": b64,
+        })
+        if in_memory:
+            progress("file_ready", {"filename": files[kind], "content_base64": b64})
+
+    # The evaluation report is the operator's. Always saved on the server beside the run record;
+    # sent with the drafts only when deliver_evaluation_report is on.
+    evaluation_md = final_state.get("evaluation_md", "")
+    files["evaluation"] = file_name("evaluation")
+    evaluation_saved_path = save_docx("evaluation", files["evaluation"], evaluation_md)
+    if settings.deliver_evaluation_report:
+        b64 = _read_file_base64(evaluation_saved_path)
+        outputs["evaluation"].append({
+            "snapshot_date": snapshot_date, "supplier": supplier, "markdown": evaluation_md,
+            "checks": final_state.get("evaluation_result"),
+            "filename": files["evaluation"], "saved_path": "" if in_memory else evaluation_saved_path,
+            "content_base64": b64,
+        })
+        progress("file_ready", {"filename": files["evaluation"], "content_base64": b64})
+
+    add_draft("analysis", final_state.get("report_md", ""), "markdown")
+
+    pr_md, email_md = final_state.get("pr_md", ""), final_state.get("email_md", "")
+    if not pr_md and not email_md:
+        # Every item still Low after the analysis: the run ended with the analysis report, whose
+        # Summary says so; no purchase request or email file
+        progress("nothing_to_request", {"supplier": supplier})
+        return
+    add_draft("pr", pr_md, "markdown")
+    add_draft("email_draft", email_md, "text")
 
 
 def _require_fresh_snapshot(snapshot_date: str) -> None:
@@ -249,8 +214,8 @@ def _require_fresh_snapshot(snapshot_date: str) -> None:
     date, and an older snapshot no longer describes the stock."""
     if not settings.require_fresh_snapshot:
         return
-    # run_date() is fixed for runs on past sample data; in production it is the actual date
-    # of the run.
+    # run_date() is the actual date of the run, unless RUN_DATE is set to run fixed past data
+    # (the example case).
     age = (run_date() - date.fromisoformat(snapshot_date)).days
     if age > settings.max_snapshot_age_days:
         raise HTTPException(
@@ -372,7 +337,7 @@ def run_pipeline_json(req: RunPipelineRequest, request: Request):
     return _run_pipeline(req.csv_content, req.csv_filename or "", ip=client_ip(request))
 
 
-@router.post("/group-only")
+@router.post("/group-only", dependencies=[Depends(verify_api_key)])
 def run_group_only(req: RunPipelineRequest):
     """
     Parse the CSV and group the items only (no LLM call): the recommended order and delivery

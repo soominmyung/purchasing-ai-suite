@@ -2,8 +2,8 @@
 Quality checks on the analysis agent's output, defined once and used in two places:
 
 - the evaluation node, which checks every analysis the pipeline produces
-- the evaluation scripts (scripts/screen_base_models.py, build_sft_teacher_data.py and the judge
-  validation), which score outputs offline (see docs/eval_rubric.md)
+- offline scoring of outputs on labelled scenarios, with the same code and the same judge
+  wording (see docs/eval_rubric.md)
 
 Code checks are deterministic and run on the structured output. Judge checks are yes/no
 questions put to a model that did not write the analysis. Which judge checks apply is
@@ -19,7 +19,7 @@ from typing import Any
 
 from langsmith import traceable
 
-import config  # noqa: F401  (first: LangSmith is set up from the settings before the judge is traced)
+import config  # first: LangSmith is set up from the settings before the judge is traced
 
 REQUIRED_FIELDS = {"summary": str, "findings": list, "critical_questions": list,
                    "lead_time_changes": list, "quantity_changes": list, "figures_after_changes": list,
@@ -60,7 +60,7 @@ SEVERITY = {
     "C1": BLOCKING, "C2": BLOCKING, "C3": BLOCKING, "C4": BLOCKING, "C5": BLOCKING, "C6": BLOCKING,
     "C7": WARNING, "C8": WARNING, "C9": BLOCKING, "C10": BLOCKING,
     "J1a": BLOCKING, "J1b": BLOCKING, "J1c": BLOCKING,
-    "J2a": WARNING, "J2b": WARNING,  # until J7 has shown it can replace them
+    "J2a": WARNING, "J2b": WARNING,
     "J2c": WARNING,
     "J3a": BLOCKING, "J3b": BLOCKING, "J3c": BLOCKING,  # J3: whether the proposed changes hold
     "J4": BLOCKING,
@@ -70,16 +70,6 @@ SEVERITY = {
     # the email's E1-E3 (exposure) are the validator's, which sends it back to be rewritten
     "E4": WARNING, "E5": WARNING, "E6": WARNING, "E7": WARNING,
 }
-# Judge checks renumbered 2026-10-29 so the ids run without gaps (J3-J5 and J7b had been dropped
-# earlier). Records, calibration files and hand scores written before keep the old ids; read them
-# through current_id, and only them: J8 is an id in both numberings.
-LEGACY_IDS = {"J6a": "J3a", "J6b": "J3b", "J6c": "J3c", "J7a": "J4", "J8": "J5", "J9": "J6", "J10": "J7", "J11": "J8"}
-
-
-def current_id(cid: str) -> str:
-    return LEGACY_IDS.get(cid, cid)
-
-
 SUMMARY_WORDS = 100
 
 _JUDGE_TEXT = {
@@ -487,9 +477,9 @@ def history_block(history_docs: list[dict[str, Any]]) -> str:
     out = []
     for n, d in enumerate(history_docs, 1):
         items = ", ".join(d.get("items") or d.get("item_codes") or [])
-        scope = (f"supplier {d['supplier']}, items {items}" if d.get("supplier") and items else
-                 f"supplier {d['supplier']}, all items (supplier-wide)" if d.get("supplier") else
-                 f"items {items} (any supplier)")
+        supplier = d.get("supplier") or "unknown"
+        scope = (f"supplier {supplier}, items {items}" if items else
+                 f"supplier {supplier}, all items (supplier-wide)")
         out.append(f"[{n}] applies to: {scope}; date: {d.get('date') or 'unknown'}\n{d.get('text', '')}")
     return "\n\n".join(out)
 
@@ -505,7 +495,7 @@ def judge_prompt(supplier: str, items: list[dict[str, Any]], history_docs: list[
     analysis proposes changes, each item's figures after them, worked out by the pipeline. Both are
     shown, apart: the changes are judged against the first (J3), the text's figures against the
     second (J4). Shown only after, the judge read the new lead time as the input's and passed a
-    lead-time change it should have failed (2026-10-24)."""
+    lead-time change it should have failed."""
     lines = [f"- {c}: {check_text(c, items, labelled, analysis, history_docs)}" for c in checks]
     shown_after = (f"Figures after the proposed changes (worked out by the pipeline from the proposed lead times "
                    f"and quantities): {json.dumps([{k: it.get(k) for k in AFTER_FIELDS} for it in after], ensure_ascii=False)}\n"
@@ -530,11 +520,10 @@ def _key(*names: str) -> str | None:
             return os.environ[n]
     try:
         from dotenv import dotenv_values
-        for f in (".env", ".env.txt"):
-            vals = dotenv_values(f)
-            for n in names:
-                if vals.get(n):
-                    return vals[n]
+        vals = dotenv_values(".env")
+        for n in names:
+            if vals.get(n):
+                return vals[n]
     except Exception:
         pass
     return None
@@ -545,11 +534,7 @@ def _key(*names: str) -> str | None:
 
 def _judge_timeout() -> float:
     """Seconds one judge request may take (config.judge_timeout_seconds); run_judge retries."""
-    try:
-        from config import settings
-        return float(settings.judge_timeout_seconds)
-    except Exception:
-        return 90.0
+    return float(config.settings.judge_timeout_seconds)
 
 
 def _usage(input_tokens: int | None, output_tokens: int | None) -> dict[str, int]:
@@ -572,46 +557,30 @@ def _call_openai(model: str, system: str, user: str, checks: list[str] | None = 
 
 
 def _call_anthropic(model: str, system: str, user: str, checks: list[str] | None = None,
-                    effort: str | None = None, format: str | None = None, **_) -> tuple[str, dict[str, int]]:
+                    effort: str | None = None, **_) -> tuple[str, dict[str, int]]:
     import anthropic
     client = anthropic.Anthropic(api_key=_key("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"),
                                  timeout=_judge_timeout(), max_retries=0)
-    # One named property per check, each an object with the evidence first: with open property
+    # The answer is one JSON object shaped like the scoring sheet, enforced by structured outputs:
+    # one named property per check, each an object with the evidence first. With open property
     # names Haiku sometimes put every verdict into one field as a string.
     verdict = {"type": "object",
                "properties": {"evidence": {"type": "string"}, "pass": {"type": "boolean"},
                               "note": {"type": "string"}},
-               "required": ["evidence", "pass"]}
-    tool = {"name": "record_verdicts",
-            "description": "Record one verdict for each check id.",
-            "input_schema": ({"type": "object", "properties": {c: verdict for c in checks}, "required": list(checks)}
-                             if checks else {"type": "object", "additionalProperties": verdict})}
-    # 4000: an output with fourteen checks and their evidence came to about 1,800 tokens on average and some
-    # answers stopped at the old limit of 2000, cut off mid-verdict (2026-10-24)
-    # No temperature: the Messages API takes none (2026-10-24), so a verdict can differ from run to run.
-    # format "schema": the answer is one JSON object shaped like the scoring sheet (each check its
-    # evidence and its verdict), enforced by structured outputs instead of a forced tool call.
-    config = {"effort": effort} if effort else {}
-    if format == "schema":
-        schema = {"type": "object", "properties": {c: verdict for c in checks}, "required": list(checks),
-                  "additionalProperties": False} if checks else {"type": "object", "additionalProperties": verdict}
-        verdict.setdefault("additionalProperties", False)
-        config["format"] = {"type": "json_schema", "schema": schema}
-        # 16000: without a forced tool the model thinks, and thinking counts toward max_tokens; at high
-        # effort 4000 cut the answer off mid-JSON (2026-10-24)
-        resp = client.messages.create(model=model, max_tokens=16000, system=system,
-                                      messages=[{"role": "user", "content": user}], output_config=config)
-        if resp.stop_reason == "max_tokens":
-            raise ValueError("the judge's answer was cut off at max_tokens")
-        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
-        return text, _usage(resp.usage.input_tokens, resp.usage.output_tokens)
-    extra = {"output_config": config} if config else {}
-    resp = client.messages.create(model=model, max_tokens=4000, system=system,
-                                  messages=[{"role": "user", "content": user}],
-                                  tools=[tool], tool_choice={"type": "tool", "name": "record_verdicts"}, **extra)
-    used = next((b for b in resp.content if getattr(b, "type", "") == "tool_use"), None)
-    text = json.dumps(used.input) if used is not None else "".join(
-        b.text for b in resp.content if getattr(b, "type", "") == "text")
+               "required": ["evidence", "pass"], "additionalProperties": False}
+    schema = ({"type": "object", "properties": {c: verdict for c in checks}, "required": list(checks),
+               "additionalProperties": False} if checks else {"type": "object", "additionalProperties": verdict})
+    output_config = {"format": {"type": "json_schema", "schema": schema}}
+    if effort:
+        output_config["effort"] = effort
+    # No temperature: the Messages API takes none, so a verdict can differ from run to run.
+    # 16000: the model thinks before it answers, and thinking counts toward max_tokens; at high
+    # effort 4000 cut the answer off mid-JSON
+    resp = client.messages.create(model=model, max_tokens=16000, system=system,
+                                  messages=[{"role": "user", "content": user}], output_config=output_config)
+    if resp.stop_reason == "max_tokens":
+        raise ValueError("the judge's answer was cut off at max_tokens")
+    text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
     return text, _usage(resp.usage.input_tokens, resp.usage.output_tokens)
 
 
@@ -654,22 +623,21 @@ def _verdict_from_text(text: str) -> dict:
     return {"pass": m.group(1) == "true", "evidence": field("evidence") or text[:300], "note": field("note")}
 
 
-def judge_spec(model: str, effort: str | None = None, output: str | None = None) -> str:
+def judge_spec(model: str, effort: str | None = None) -> str:
     """run_judge's spec for a model named as the agents' models are (services/agents.py), the
-    provider read from the name: claude-haiku-5-5, effort high, output schema ->
-    "anthropic:claude-haiku-5-5?effort=high&format=schema". A name with its provider passes as given."""
+    provider read from the name: claude-haiku-5-5, effort high ->
+    "anthropic:claude-haiku-5-5?effort=high". A name with its provider passes as given."""
     if ":" not in model:
         provider = ("anthropic" if model.startswith("claude-") else
                     "gemini" if model.startswith("gemini-") else "openai")
         model = f"{provider}:{model}"
-    query = "&".join(f"{k}={v}" for k, v in (("effort", effort), ("format", output)) if v)
-    return model + (f"?{query}" if query else "")
+    return model + (f"?effort={effort}" if effort else "")
 
 
 @traceable(run_type="chain", name="Judge")
 def run_judge(spec: str, prompt: str, checks: list[str], retries: int = 2) -> dict[str, dict[str, Any]]:
     """spec is 'provider:model'. A check the judge could not answer comes back as pass=None."""
-    # spec: "provider:model", optionally "?effort=high&format=schema" (judge validation, 2026-10-24)
+    # spec: "provider:model", optionally "?effort=high" (judge validation)
     provider, model = spec.split(":", 1)
     model, _, query = model.partition("?")
     from urllib.parse import parse_qsl
@@ -758,9 +726,9 @@ def approval_markdown(result: dict[str, Any]) -> str:
 
 # ----------------------------------------------------------------------------- supplier email text
 
-# The checks the email models were compared on (docs/email_model_selection.md), beyond exposure:
-# warnings for the buyer, not rewrites (2026-10-29). Wording as in
-# scripts/compare_email_models.py after its second round.
+# The checks the email models were compared on, beyond exposure:
+# warnings for the buyer, not rewrites. Wording as in the second round of that
+# comparison.
 EMAIL_CHECK_NAMES = {
     "E4": "Email covers every point to clarify",
     "E5": "Email asks no question twice",
@@ -770,9 +738,9 @@ EMAIL_CHECK_NAMES = {
 _E_TEXT = {
     "E4": "Every point in points_to_clarify is covered by a question that would get the information this order "
           "needs, except what a point asks about items in other_items: that must be left out, and asking about such "
-          "an item fails. Where a point concerns a problem the supplier had before, an indirect question about how "
-          "the related step of this order will proceed or be checked covers it; the question need not ask about the "
-          "problem itself. One question may cover several points. Passes when points_to_clarify is empty.",
+          "an item fails. Where a point concerns a problem the supplier had before, a question that asks what the "
+          "point asks covers it, whether it names the problem or asks about the related step of this order. One "
+          "question may cover several points. Passes when points_to_clarify is empty.",
     "E5": "No question is asked more than once.",
     "E6": "For every item in ask_earliest_dispatch, the requests ask for its earliest dispatch date or a "
           "delivery sooner than the standard lead time allows (such as expedited or partial delivery by the "
@@ -781,7 +749,9 @@ _E_TEXT = {
     "E7": "The requests promise no purchase order and do not write out the list of items again (referring "
           "to the items listed above is fine). They read as polite, conversational requests to a business "
           "partner in flowing sentences, not as an internal note or a list of questions; a point used as "
-          "written passes when it reads that way.",
+          "written passes when it reads that way. Where a problem the supplier had before is mentioned, it is "
+          "stated as what happened and leads to a question about this order, with no blame, no demand for an "
+          "explanation and no condition placed on the order.",
 }
 
 
@@ -827,13 +797,15 @@ def email_markdown(result: dict[str, Any], validator_passed: bool | None, drafts
 
 def evaluate_analysis(supplier: str, items: list[dict[str, Any]], analysis: Any,
                       history_docs: list[dict[str, Any]], judge: str,
-                      snapshot_date: str | None = None, retries: int = 2) -> dict[str, Any]:
+                      snapshot_date: str | None = None, retries: int = 2,
+                      code: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """
     All applicable checks for one analysis. The verdict is decided in code: the analysis is
     ready only if every blocking check passed, and a check the judge could not answer counts as
     failed. The judge compares the text with each item's figures after the proposed changes.
     """
-    code = code_checks(items, analysis, history_docs, snapshot_date)
+    if code is None:  # the caller may have run the code checks already, to decide whether to call the judge
+        code = code_checks(items, analysis, history_docs, snapshot_date)
     checks = applicable_judge_checks(items, history_docs, analysis=analysis)
     final = figures_after_changes(items, _as_obj(analysis) or {}, snapshot_date)
     judged = run_judge(judge, judge_prompt(supplier, items, history_docs, analysis, checks, labelled=False,
@@ -885,7 +857,7 @@ def evaluation_markdown(supplier: str, result: dict[str, Any], judge: str = "", 
     if snapshot_date:
         head.append(f"**Snapshot date:** {snapshot_date}  ")
     head += [f"**Result:** {verdict_sentence(result)}  ",
-             f"**Checked by:** code" + (f", and {judge} for the judgement checks" if judge else ""), ""]
+             "**Checked by:** code" + (f", and {judge} for the judgement checks" if judge else ""), ""]
     if attempts:
         head += ["## Attempts", "", "| Attempt | Judge run | Blocking checks failed | Sent back for a rewrite |",
                  "| --- | --- | --- | --- |"]

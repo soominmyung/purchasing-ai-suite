@@ -15,7 +15,7 @@ from services.history_folder import (
 )
 
 from utils.pdf_utils import extract_text_from_pdf
-from services.vector_store import ingest_history
+from services.vector_store import ingest_history, similar_name_warning, supplier_document_counts
 
 router = APIRouter()
 
@@ -42,7 +42,8 @@ def _ingest_history_pdf(content: bytes, filename: str) -> dict:
     try:
         header = ingest_history(extract_text_from_pdf(path), source=filename)
         return {"filename": filename, "ok": True, "supplier": header["supplier"] or None,
-                "items": header["items"], "item_codes": header["item_codes"], "date": header["date"] or None}
+                "items": header["items"], "item_codes": header["item_codes"], "date": header["date"] or None,
+                "warning": similar_name_warning(header["supplier"], supplier_document_counts())}
     except Exception as e:
         return {"filename": filename, "ok": False, "error": str(e)}
     finally:
@@ -108,7 +109,7 @@ async def put_folder_history(
     tmp = _save_upload_to_temp(content)
     try:
         return store_folder_document(extract_text_from_pdf(tmp), path, fingerprint(content))
-    except ValueError as e:
+    except Exception as e:  # a PDF that cannot be read is reported and the rest of the sync goes on
         return {"path": path, "ok": False, "error": str(e)}
     finally:
         tmp.unlink(missing_ok=True)

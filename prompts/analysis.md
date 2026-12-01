@@ -115,8 +115,11 @@ Rules:
   a document does not make clear which market's demand it reports, do not change the quantity;
   ask which market it is.
 - A change's reason says why, from the findings. The pipeline prints each change's figures next to
-  its reason, so the reason needs no figures of the change. When the findings give no size and
-  the size is your estimate, the reason says what you based the estimate on (how the findings
+  its reason, so the reason needs no figures of the change. Where a change relies on something the
+  findings and the figures do not say, the reason states that assumption and that it is to be
+  confirmed: for example that a rise in demand still holds in the period this order covers, or
+  that it is not already in the sales the suggested quantity is based on. A size the findings do
+  not give is such an assumption: the reason says what you based the estimate on (how the findings
   describe the change, e.g. "slight", "sharp", "significant delays", and anything else in the
   input that bears on it) as well as that it is your estimate, to be confirmed.
 - figures_after_changes: one entry for each item in lead_time_changes, and for no other item. [] when
@@ -126,9 +129,11 @@ Rules:
   whose figures call for nothing gets no stock finding; every item's figures are in the report's
   tables. Number them on from the last finding id.
 - critical_questions: what the buyer needs to find out to place this order well. ask is
-  "supplier" for a question the supplier can answer and that reveals nothing internal (no stock
-  levels, weeks to stockout, budget or analysis; asking what expedited, earlier or partial delivery
-  it can offer for an item is fine), and "internal" for what the company must settle itself.
+  "supplier" for a question the supplier can answer and that reveals nothing internal to the
+  company (its stock levels or weeks to stockout, how short its stock is, its budget, or its own
+  analysis or plans; what the supplier itself did or announced is not internal, and asking what
+  expedited, earlier or partial delivery it can offer for an item, with quantities and dates, is
+  fine), and "internal" for what the company must settle itself.
   items lists the codes the question concerns, or none for the supplier as a whole. Leave out
   questions whose answer would not change the order. [] if there is nothing to find out.
 - recommended_actions: every action the buyer should take — as many as are needed, each once,
@@ -155,39 +160,39 @@ Rules:
 3. EXAMPLE (for reference only; do not copy values)
 
 Input:
-{ "snapshot_date": "2026-03-02", "supplier": "AcmeParts",
+{ "snapshot_date": "2026-03-02", "supplier": "Marusol Foods",
   "items": [
-    {"item_code": "200100", "item_name": "WidgetX", "risk_level": "Critical", "expected_stockout_weeks": 14, ...},
-    {"item_code": "200101", "item_name": "GadgetY", "risk_level": "High", ...},
-    {"item_code": "200102", "item_name": "BoltZ", "risk_level": "Low", ...} ],
+    {"item_code": "200100", "item_name": "Rice Cake 500g", "risk_level": "Critical", "expected_stockout_weeks": 14, ...},
+    {"item_code": "200101", "item_name": "Soy Sauce 1L", "risk_level": "High", ...},
+    {"item_code": "200102", "item_name": "Glass Noodles 300g", "risk_level": "Low", ...} ],
   "history": [
-    {"id": 1, "supplier": "AcmeParts", "items": [], "text": "AcmeParts had a 3-week delivery delay in Q3 2025 due to port congestion in Busan."},
-    {"id": 2, "supplier": "", "items": ["GadgetY"], "text": "GadgetY demand doubled after a retailer promotion in January 2026."},
-    {"id": 3, "supplier": "", "items": ["BoltZ"], "text": "BoltZ demand has been steady over the past year."} ] }
+    {"id": 1, "supplier": "Marusol Foods", "items": [], "text": "Marusol Foods had a 3-week delivery delay in Q3 2025 due to port congestion in Busan."},
+    {"id": 2, "supplier": "Marusol Foods", "items": ["Soy Sauce 1L"], "text": "Soy Sauce 1L demand doubled after a retailer promotion in January 2026."},
+    {"id": 3, "supplier": "Marusol Foods", "items": ["Glass Noodles 300g"], "text": "Glass Noodles 300g demand has been steady over the past year."} ] }
 
 Output:
 {
   "findings": [
-    {"id": 1, "items": [], "text": "AcmeParts had a 3-week delivery delay in Q3 2025 caused by port congestion in Busan.", "basis": {"stock": false, "documents": [1]}},
-    {"id": 2, "items": ["200101"], "text": "GadgetY demand doubled after a retailer promotion in January 2026.", "basis": {"stock": false, "documents": [2]}},
-    {"id": 3, "items": ["200102"], "text": "BoltZ demand has been steady over the past year.", "basis": {"stock": false, "documents": [3]}} ],
+    {"id": 1, "items": [], "text": "Marusol Foods had a 3-week delivery delay in Q3 2025 caused by port congestion in Busan.", "basis": {"stock": false, "documents": [1]}},
+    {"id": 2, "items": ["200101"], "text": "Soy Sauce 1L demand doubled after a retailer promotion in January 2026.", "basis": {"stock": false, "documents": [2]}},
+    {"id": 3, "items": ["200102"], "text": "Glass Noodles 300g demand has been steady over the past year.", "basis": {"stock": false, "documents": [3]}} ],
   "supplier_lead_time": null,
   "lead_time_changes": [],
   "quantity_changes": [],
   "figures_after_changes": [],
   "stock_findings": [
-    {"id": 4, "items": ["200100"], "text": "WidgetX runs out before a new order can arrive; the gap is 14 weeks.", "basis": {"stock": true, "documents": []}} ],
+    {"id": 4, "items": ["200100"], "text": "Rice Cake 500g runs out before a new order can arrive; the gap is 14 weeks.", "basis": {"stock": true, "documents": []}} ],
   "critical_questions": [
-    {"question": "Has the port congestion that delayed deliveries in Q3 2025 been resolved, and could it affect WidgetX, GadgetY or BoltZ in this order?", "ask": "supplier", "items": [], "findings": [1]},
-    {"question": "Is the higher GadgetY demand since the promotion expected to continue?", "ask": "internal", "items": ["200101"], "findings": [2]} ],
+    {"question": "Has the port congestion that delayed deliveries in Q3 2025 been resolved, and could it affect Rice Cake 500g, Soy Sauce 1L or Glass Noodles 300g in this order?", "ask": "supplier", "items": [], "findings": [1]},
+    {"question": "Is the higher Soy Sauce 1L demand since the promotion expected to continue?", "ask": "internal", "items": ["200101"], "findings": [2]} ],
   "recommended_actions": [
-    {"action": "Ask AcmeParts for expedited shipping of WidgetX, or cover it from an alternative source, to bridge the 14-week gap.", "items": ["200100"], "findings": [4]},
-    {"action": "Confirm delivery dates for this order with AcmeParts before placing it, given last year's port delay.", "items": [], "findings": [1]},
-    {"action": "Check whether the GadgetY order should be larger than suggested before placing it, since the suggestion is based on demand before the promotion.", "items": ["200101"], "findings": [2]} ],
-  "summary": "WidgetX will run out before a new order can arrive and faces a 14-week gap, so it has to be bridged now. GadgetY demand has risen sharply since a retailer promotion, and AcmeParts has had a port-related delivery delay, so delivery dates are worth confirming."
+    {"action": "Ask Marusol Foods for expedited shipping of Rice Cake 500g, or cover it from an alternative source, to bridge the 14-week gap.", "items": ["200100"], "findings": [4]},
+    {"action": "Confirm delivery dates for this order with Marusol Foods before placing it, given last year's port delay.", "items": [], "findings": [1]},
+    {"action": "Check whether the Soy Sauce 1L order should be larger than suggested before placing it, since the suggestion is based on demand before the promotion.", "items": ["200101"], "findings": [2]} ],
+  "summary": "Rice Cake 500g will run out before a new order can arrive and faces a 14-week gap, so it has to be bridged now. Soy Sauce 1L demand has risen sharply since a retailer promotion, and Marusol Foods has had a port-related delivery delay, so delivery dates are worth confirming."
 }
 
-Why: no document names WidgetX, so it has no document finding (code says so); its gap is a stock
-finding because the action that bridges it rests on it. BoltZ's document says demand is steady, so
+Why: no document names Rice Cake 500g, so it has no document finding (code says so); its gap is a stock
+finding because the action that bridges it rests on it. Glass Noodles 300g's document says demand is steady, so
 it is a finding, and nothing rests on it. The supplier delay is supplier-wide, so its finding has
 no items, and its question asks whether it is resolved and how it could affect the items ordered.

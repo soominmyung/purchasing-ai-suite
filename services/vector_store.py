@@ -3,8 +3,10 @@ The history store: one Chroma collection of purchasing history documents, each s
 and retrieved by its header metadata. No embedding is computed and nothing is searched by
 similarity: Chroma is used as a document store with metadata filters.
 """
+import difflib
 import re
 import threading
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +27,7 @@ _BATCH = 1000  # records per write
 
 _history = None
 # Opening the Chroma client from several threads at once fails ("Could not connect to tenant
-# default_tenant", seen 2026-10-24 with four approval calls in parallel): one opener at a time.
+# default_tenant", seen with four approval calls in parallel): one opener at a time.
 _open_lock = threading.Lock()
 
 
@@ -245,10 +247,100 @@ def history_sources(origin: str) -> dict[str, dict[str, str]]:
     return out
 
 
-def known_suppliers() -> set[str]:
-    """Normalised names of every supplier named in a history header."""
+def supplier_document_counts() -> dict[str, dict[str, Any]]:
+    """Every supplier named in a history header, by its normalised name: the name as written and
+    how many documents it has."""
     raw = history_collection().get(include=["metadatas"])
-    return {history_key(m.get("supplier_name")) for m in raw.get("metadatas") or [] if m.get("supplier_name")}
+    counts: dict[str, dict[str, Any]] = {}
+    seen: set[tuple[str, Any]] = set()
+    for record_id, m in zip(raw.get("ids") or [], raw.get("metadatas") or []):
+        name = (m or {}).get("supplier_name") or ""
+        key = history_key(name)
+        document = (key, m.get("source_id") or record_id)   # a document held in several records counts once
+        if not key or document in seen:
+            continue
+        seen.add(document)
+        counts.setdefault(key, {"name": name, "documents": 0})["documents"] += 1
+    return counts
+
+
+# Retrieval takes a document only when its header names the supplier exactly (history_key), so
+# that another supplier's history never enters an analysis. A document filed under a different
+# spelling ("Sandori Foods Ltd" for "Sandori Foods") is therefore not retrieved. It is not added
+# either; the report says that it exists, so that someone can correct the header.
+# Words that say what kind of company a supplier is, not which one:
+_COMPANY_WORDS = {"ltd", "limited", "co", "company", "corp", "corporation", "inc", "incorporated", "plc",
+                  "llc", "llp", "gmbh", "ag", "sa", "srl", "bv", "nv", "pte", "pty", "kk", "the", "and",
+                  "주식회사", "유한회사", "주"}
+
+
+def _name_core(name: str) -> str:
+    """A supplier name reduced to what identifies the supplier: accents folded, company-form
+    words and "and"/"&" left out, case, spacing and punctuation ignored."""
+    decomposed = unicodedata.normalize("NFKD", str(name or ""))
+    folded = unicodedata.normalize("NFC", "".join(c for c in decomposed if not unicodedata.combining(c)))
+    return "".join(w for w in re.findall(r"[^\W_]+", folded.lower()) if w not in _COMPANY_WORDS)
+
+
+def names_alike(a: str, b: str) -> bool:
+    """Whether two supplier names may be one supplier written two ways: the same once company-form
+    words, "and"/"&" and accents are left out; one contained in the other; or a letter or two
+    apart. Used only to point a document out, never to retrieve it."""
+    x, y = _name_core(a), _name_core(b)
+    if not x or not y:
+        return False
+    if x == y:
+        return True
+    short, long_ = sorted((x, y), key=len)
+    if len(short) >= 4 and short in long_:
+        return True
+    return len(short) >= 6 and difflib.SequenceMatcher(None, x, y).ratio() >= 0.9
+
+
+def similar_name_warning(supplier: str, counts: dict[str, dict[str, Any]]) -> str | None:
+    """For a stored document: a warning when its supplier is written in the less usual of two
+    similar ways, that is, when the store holds more documents under a name like this one
+    (counts: supplier_document_counts). Such a document is not found by analyses of the usual
+    name."""
+    own = history_key(supplier)
+    mine = counts.get(own, {}).get("documents", 0)
+    usual = max((c for key, c in counts.items()
+                 if key != own and c["documents"] > mine and names_alike(supplier, c["name"])),
+                key=lambda c: c["documents"], default=None)
+    if not usual:
+        return None
+    return (f"The header names supplier '{supplier}' ({mine} document{'s' if mine != 1 else ''} under this name); "
+            f"the store holds {usual['documents']} under a similar name, '{usual['name']}'. If it is the same "
+            f"supplier, use that name, or analyses of '{usual['name']}' will not find this document.")
+
+
+def similar_supplier_documents(supplier: str, as_of: str, months: int) -> list[dict[str, Any]]:
+    """Suppliers the store holds under a name like this one but not the same, so not retrieved
+    for it: each with how many documents it has and how many are dated in the retrieval period
+    (`months` before `as_of`). Those with documents in the period come first."""
+    own = history_key(supplier)
+    if not own:
+        return []
+    start, end = _months_before(as_of, months), as_of[:10]
+    raw = history_collection().get(include=["metadatas"])
+    alike: dict[str, bool] = {}
+    found: dict[str, dict[str, Any]] = {}
+    seen: set[tuple[str, Any]] = set()
+    for record_id, m in zip(raw.get("ids") or [], raw.get("metadatas") or []):
+        name = (m or {}).get("supplier_name") or ""
+        key = history_key(name)
+        if not key or key == own:
+            continue
+        if key not in alike:
+            alike[key] = names_alike(supplier, name)
+        document = (key, m.get("source_id") or record_id)   # a document held in several records counts once
+        if not alike[key] or document in seen:
+            continue
+        seen.add(document)
+        entry = found.setdefault(key, {"name": name, "documents": 0, "in_period": 0})
+        entry["documents"] += 1
+        entry["in_period"] += int(start < _doc_date(m) <= end)
+    return sorted(found.values(), key=lambda e: (-e["in_period"], e["name"]))
 
 
 # Retrieval rule agreed with the purchasing team: documents from the 12 months before the

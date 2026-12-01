@@ -1,55 +1,62 @@
 """
 Save markdown/plain text to Word (.docx).
-Output folders: output/analysis, output/pr, output/email_draft; or output/temp when use_temp_for_output.
+Output folders: output/analysis, output/pr, output/email_draft, output/evaluation.
 Markdown pipe tables (| a | b |) are converted to real Word tables.
 markdown_to_docx_bytes() builds .docx in memory (no disk) for stream/base64 download.
 """
 import io
 import re
-import time
 from pathlib import Path
 
 from docx import Document
 from docx.enum.text import WD_COLOR_INDEX
 from docx.shared import RGBColor
 
-from config import settings
-
 OUTPUT_ROOT = Path(__file__).resolve().parent.parent / "output"
 ANALYSIS_DIR = OUTPUT_ROOT / "analysis"
 PR_DIR = OUTPUT_ROOT / "pr"
 EMAIL_DRAFT_DIR = OUTPUT_ROOT / "email_draft"
 EVALUATION_DIR = OUTPUT_ROOT / "evaluation"
-TEMP_DIR = OUTPUT_ROOT / "temp"
+# The kinds of document and the folder each is saved in. The kind is also the file name's prefix.
+OUTPUT_DIRS = {"analysis": ANALYSIS_DIR, "pr": PR_DIR, "email_draft": EMAIL_DRAFT_DIR,
+               "evaluation": EVALUATION_DIR}
 
 
 def _ensure_dirs() -> None:
-    ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
-    PR_DIR.mkdir(parents=True, exist_ok=True)
-    EMAIL_DRAFT_DIR.mkdir(parents=True, exist_ok=True)
-    EVALUATION_DIR.mkdir(parents=True, exist_ok=True)
-    TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    for directory in OUTPUT_DIRS.values():
+        directory.mkdir(parents=True, exist_ok=True)
 
 
-def cleanup_temp_output() -> None:
-    """Delete files in output/temp older than temp_output_max_age_minutes (so they do not accumulate)."""
-    if not TEMP_DIR.is_dir():
-        return
-    now = time.time()
-    max_age_sec = getattr(settings, "temp_output_max_age_minutes", 5) * 60
-    for f in TEMP_DIR.iterdir():
-        if f.is_file() and (now - f.stat().st_mtime) > max_age_sec:
-            try:
-                f.unlink()
-            except OSError:
-                pass
+def name_part(name: str) -> str:
+    """A supplier's name as part of a file name. Letters and digits of any language, hyphens and
+    underscores are kept; anything else, spaces included, becomes one underscore
+    ("Smith & Sons" -> "Smith_Sons")."""
+    return re.sub(r"[^\w\-]+", "_", name).strip("_") or "unknown"
 
 
-def _sanitize_filename(name: str) -> str:
-    """Remove characters invalid in filenames."""
-    name = re.sub(r'[<>:"/\\|?*]', "_", name)
-    name = re.sub(r"\s+", "_", name).strip("._")
-    return name or "unknown"
+def unique_name_parts(names: list[str]) -> dict[str, str]:
+    """name_part for each name. Names that would give the same part ("Smith/Sons", "Smith Sons")
+    are told apart with -2, -3, …, so that two suppliers in one run never share a file name.
+    Compared without regard to case, as file names are on Windows."""
+    parts: dict[str, str] = {}
+    taken: set[str] = set()
+    for name in names:
+        if name in parts:
+            continue
+        part = candidate = name_part(name)
+        n = 1
+        while candidate.lower() in taken:
+            n += 1
+            candidate = f"{part}-{n}"
+        taken.add(candidate.lower())
+        parts[name] = candidate
+    return parts
+
+
+def docx_filename(kind: str, snapshot_date: str, supplier_part: str, run_id: str = "") -> str:
+    """<kind>_<snapshot date>_<supplier>[_<run id>].docx. The run id keeps a rerun from
+    overwriting an earlier run's file."""
+    return f"{kind}_{snapshot_date}_{supplier_part}" + (f"_{run_id}" if run_id else "") + ".docx"
 
 
 def _is_table_row(line: str) -> bool:
@@ -185,69 +192,10 @@ def markdown_to_docx_bytes(content: str) -> bytes:
     return buffer.read()
 
 
-def save_analysis_docx(snapshot_date: str, supplier: str, markdown_content: str, run_id: str = "") -> str:
-    """
-    Save to output/analysis/ or output/temp (when use_temp_for_output).
-    Returns: saved file path (string).
-    """
+def save_docx(kind: str, filename: str, content: str) -> str:
+    """Save one document as a Word file in its kind's folder (OUTPUT_DIRS). Returns the saved
+    file's path."""
     _ensure_dirs()
-    if getattr(settings, "use_temp_for_output", False):
-        cleanup_temp_output()
-    safe_supplier = _sanitize_filename(supplier)
-    # the run id keeps a rerun from overwriting an earlier run's file
-    filename = f"analysis_{snapshot_date}_{safe_supplier}" + (f"_{run_id}" if run_id else "") + ".docx"
-    dir_ = TEMP_DIR if getattr(settings, "use_temp_for_output", False) else ANALYSIS_DIR
-    path = dir_ / filename
-    save_markdown_to_docx(path, markdown_content)
-    return str(path)
-
-
-def save_pr_docx(snapshot_date: str, supplier: str, markdown_content: str, run_id: str = "") -> str:
-    """
-    Save to output/pr/ or output/temp (when use_temp_for_output).
-    Returns: saved file path (string).
-    """
-    _ensure_dirs()
-    if getattr(settings, "use_temp_for_output", False):
-        cleanup_temp_output()
-    safe_supplier = _sanitize_filename(supplier)
-    # the run id keeps a rerun from overwriting an earlier run's file
-    filename = f"pr_{snapshot_date}_{safe_supplier}" + (f"_{run_id}" if run_id else "") + ".docx"
-    dir_ = TEMP_DIR if getattr(settings, "use_temp_for_output", False) else PR_DIR
-    path = dir_ / filename
-    save_markdown_to_docx(path, markdown_content)
-    return str(path)
-
-
-def save_email_draft_docx(snapshot_date: str, supplier: str, text_content: str, run_id: str = "") -> str:
-    """
-    Save to output/email_draft/ or output/temp (when use_temp_for_output).
-    Returns: saved file path (string).
-    """
-    _ensure_dirs()
-    if getattr(settings, "use_temp_for_output", False):
-        cleanup_temp_output()
-    safe_supplier = _sanitize_filename(supplier)
-    # the run id keeps a rerun from overwriting an earlier run's file
-    filename = f"email_draft_{snapshot_date}_{safe_supplier}" + (f"_{run_id}" if run_id else "") + ".docx"
-    dir_ = TEMP_DIR if getattr(settings, "use_temp_for_output", False) else EMAIL_DRAFT_DIR
-    path = dir_ / filename
-    save_markdown_to_docx(path, text_content)
-    return str(path)
-
-
-def save_evaluation_docx(snapshot_date: str, supplier: str, markdown_content: str, run_id: str = "") -> str:
-    """
-    Save to output/evaluation/ or output/temp (when use_temp_for_output).
-    Returns: saved file path (string).
-    """
-    _ensure_dirs()
-    if getattr(settings, "use_temp_for_output", False):
-        cleanup_temp_output()
-    safe_supplier = _sanitize_filename(supplier)
-    # the run id keeps a rerun from overwriting an earlier run's file
-    filename = f"evaluation_{snapshot_date}_{safe_supplier}" + (f"_{run_id}" if run_id else "") + ".docx"
-    dir_ = TEMP_DIR if getattr(settings, "use_temp_for_output", False) else EVALUATION_DIR
-    path = dir_ / filename
-    save_markdown_to_docx(path, markdown_content)
+    path = OUTPUT_DIRS[kind] / filename
+    save_markdown_to_docx(path, content)
     return str(path)

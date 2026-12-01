@@ -19,9 +19,9 @@ from langchain_openai import ChatOpenAI
 from config import settings
 from services import documents
 from services.item_grouping import data_issue_lines
-# No style examples for the purchase request or the email (2026-10-25): the earlier examples
+# No style examples for the purchase request or the email: the earlier examples
 # contradict the current rules (an email saying "our stock review", questions as a list).
-from services.vector_store import search_history
+from services.vector_store import search_history, similar_supplier_documents
 from services.prompts import (
     ANALYSIS_AGENT_SYSTEM,
     ANALYSIS_REVISION_REQUEST,
@@ -41,28 +41,28 @@ from services.run_record import instrument
 
 # Model per agent, recorded with every run (services/run_record.py).
 AGENT_MODELS = {
-    # chosen 2026-10-24 over gpt-4o, gpt-6-luna and claude-sonnet-5-5 on the same prompt and cases
-    # (docs/analysis_model_selection.md): the most specific questions and actions from the history
+    # chosen over gpt-4o, gpt-6-luna and claude-sonnet-5-5 on the same prompt and cases
+    # (two cases, two to four runs each): the most specific questions and actions from the history
     "analysis": "gpt-6.1-sol",
-    # chosen 2026-10-25 over gpt-4o, gpt-6-luna and gpt-5.4-mini on the same 25 inputs, at set efforts
-    # (docs/approval_model_selection.md): carries facts, figures and wording over without additions
+    # chosen over gpt-4o, gpt-6-luna and gpt-5.4-mini on the same 25 inputs, at set efforts
+    # (every output read): carries facts, figures and wording over without additions
     "approval": "gpt-6.1-sol",
-    # chosen 2026-10-25 over gpt-5.4-mini and gpt-6-luna at set efforts, on 25 inputs in three rounds
-    # (docs/email_model_selection.md): rewrites the analyst's points as plain questions about this
-    # order without naming the supplier's past problems; gpt-5.4-mini copied them in whatever the prompt said
+    # chosen over gpt-5.4-mini and gpt-6-luna at set efforts, on 25 inputs in three rounds
+    # (every email read): writes the analyst's points as plain questions about this order, as
+    # the prompt sets out; gpt-5.4-mini copied them in whatever the prompt said
     "email_draft": "gpt-6.1-sol",
     "email_rewrite": "gpt-6.1-sol",
-    # chosen 2026-10-25 over gpt-4o-mini (docs/email_model_selection.md, The validator): of another family
+    # chosen over gpt-4o-mini: of another family
     # than the email writer; caught every fault in 239 test emails and failed none of Sol's
     "email_validator": "claude-haiku-5-5",
     # The judge, one call per output, all three with the settings in config.py (judge_model,
-    # judge_effort, judge_output)
+    # judge_effort)
     "analysis_judge": settings.judge_model,
     "approval_judge": settings.judge_model,
     "email_judge": settings.judge_model,
 }
 # Reasoning effort per agent, set explicitly so a change of API default cannot change a run unseen
-# (2026-10-24: the model comparisons until then ran on defaults, which differ by model: medium on
+# (left to the API, the default differs by model: medium on
 # gpt-6.1-sol and gpt-6-luna, high on claude-sonnet-5-5). None: the model takes no effort setting
 # (gpt-4o, gpt-4o-mini) or it is left to the API. Recorded with every run (scripts/run_dev_case.py).
 AGENT_EFFORT = {
@@ -75,17 +75,11 @@ AGENT_EFFORT = {
     "approval_judge": settings.judge_effort,
     "email_judge": settings.judge_effort,
 }
-# How each judge returns its verdicts ("schema": one JSON object shaped like the scoring sheet)
-JUDGE_OUTPUT = {
-    "analysis_judge": settings.judge_output,
-    "approval_judge": settings.judge_output,
-    "email_judge": settings.judge_output,
-}
 
 
 def judge_for(role: str) -> str:
-    """One judge's model, effort and output form, as services/quality_checks.run_judge takes them."""
-    return judge_spec(AGENT_MODELS[role], AGENT_EFFORT.get(role), JUDGE_OUTPUT.get(role))
+    """One judge's model and effort, as services/quality_checks.run_judge takes them."""
+    return judge_spec(AGENT_MODELS[role], AGENT_EFFORT.get(role))
 
 
 def judge_label(role: str) -> str:
@@ -95,11 +89,9 @@ def judge_label(role: str) -> str:
 
 
 def agents_used() -> dict[str, dict[str, Any]]:
-    """Each agent's model and effort, and each judge's output form: one entry per agent, recorded
-    with every run (services/run_record.py, scripts/run_dev_case.py)."""
-    return {role: {"model": model, "effort": AGENT_EFFORT.get(role),
-                   **({"output": JUDGE_OUTPUT[role]} if role in JUDGE_OUTPUT else {})}
-            for role, model in AGENT_MODELS.items()}
+    """Each agent's model and effort: one entry per agent, recorded with every run
+    (services/run_record.py, scripts/run_dev_case.py)."""
+    return {role: {"model": model, "effort": AGENT_EFFORT.get(role)} for role, model in AGENT_MODELS.items()}
 
 
 def _llm(model: str = "gpt-4o", effort: str | None = None):
@@ -131,7 +123,7 @@ def _llm(model: str = "gpt-4o", effort: str | None = None):
                           timeout=max(settings.llm_timeout_seconds, 300), max_retries=settings.llm_retries,
                           extra_body=extra)
     # gpt-5 and later reasoning models take an effort, and temperature 0 only at effort "none" (no
-    # reasoning); at any other effort only their default temperature (checked 2026-10-24)
+    # reasoning); at any other effort only their default temperature
     kwargs = {} if model.startswith(("gpt-5", "gpt-6")) else {"temperature": 0}
     if effort and model.startswith(("gpt-5", "gpt-6")):
         kwargs["reasoning_effort"] = effort
@@ -150,6 +142,24 @@ def retrieve_history(supplier: str, items: list[dict], as_of: str) -> tuple[list
     pairs = [(str(i.get("item_code") or ""), str(i.get("item_name") or "")) for i in items]
     return search_history(supplier, pairs, as_of=as_of, months=settings.history_window_months,
                           per_scope=settings.history_docs_per_scope)
+
+
+def history_notes(supplier: str, as_of: str) -> list[str]:
+    """For the report's opening section: documents dated in the retrieval period that are filed
+    under a supplier name like this one but not the same, and so were not retrieved. They are
+    pointed out, not added: whether it is the same supplier is for a person to say."""
+    lines = []
+    for other in similar_supplier_documents(supplier, as_of, settings.history_window_months):
+        n = other["in_period"]
+        if n == 1:
+            lines.append(f"History: 1 document dated in the period searched is filed under a similar supplier "
+                         f"name, '{other['name']}', and was not used in this analysis. If it is the same supplier "
+                         f"as '{supplier}', correct the name on its Supplier line so that it is found.")
+        elif n > 1:
+            lines.append(f"History: {n} documents dated in the period searched are filed under a similar supplier "
+                         f"name, '{other['name']}', and were not used in this analysis. If it is the same supplier "
+                         f"as '{supplier}', correct the name on their Supplier line so that they are found.")
+    return lines
 
 
 def history_for_model(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -286,16 +296,16 @@ def run_evaluation_agent(
     items: list[dict],
     analysis_output: dict[str, Any],
     history_docs: list[dict[str, Any]] | None = None,
-    snapshot_date: str | None = None,
+    snapshot_date: str | None = None, code: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """
     Check the analysis against the rubric in services/quality_checks.py: deterministic
     checks in code, judgement checks by a model other than the one that wrote it.
-    Returns (report markdown, structured result).
+    Returns (report markdown, structured result). code: the code checks, when already run.
     """
     result = evaluate_analysis(supplier, items, analysis_output, history_docs or [],
                                judge=judge_for("analysis_judge"), snapshot_date=snapshot_date,
-                               retries=settings.judge_retries)
+                               retries=settings.judge_retries, code=code)
     return evaluation_markdown(supplier, result, judge=judge_label("analysis_judge")), result
 # ----- LangGraph Implementation -----
 
@@ -306,6 +316,8 @@ class PurchasingState(TypedDict):
     items: list[dict]
     # Problems in the input data, written by code and placed first in the report
     data_issue_lines: list[str]
+    # Documents filed under a similar supplier name and so not retrieved, listed with them
+    history_notes: list[str]
 
     # Inter-agent result passing
     analysis_output: dict[str, Any]
@@ -343,6 +355,21 @@ class PurchasingState(TypedDict):
     analysis_rewrites_done: int
     analysis_used_attempt: int          # set when an earlier attempt is used for the documents
 
+# The state keys with a reducer above: a node's update adds to them instead of replacing them
+ACCUMULATED_KEYS = ("validation_log", "document_issues", "analysis_attempts")
+
+
+def merge_update(state: dict[str, Any], update: dict[str, Any] | None) -> None:
+    """One node's update folded into a state kept outside the graph (the API's run record, a
+    development run), as the graph does it: the accumulated lists are extended, every other key
+    is replaced."""
+    for k, v in (update or {}).items():
+        if k in ACCUMULATED_KEYS:
+            state.setdefault(k, []).extend(v)
+        else:
+            state[k] = v
+
+
 def analysis_node(state: PurchasingState):
     input_json = {
         "snapshot_date": state["snapshot_date"],
@@ -350,7 +377,11 @@ def analysis_node(state: PurchasingState):
         "items": state["items"],
     }
     out, history_docs = run_analysis_agent(input_json, history_override=state.get("history_override"))
-    return {"analysis_output": out, "history_docs": history_docs, "analysis_rewrites_done": 0}
+    # only when the history was retrieved from the store, not supplied with the case
+    notes = ([] if state.get("history_override") is not None
+             else history_notes(state["supplier"], state["snapshot_date"]))
+    return {"analysis_output": out, "history_docs": history_docs, "analysis_rewrites_done": 0,
+            "history_notes": notes}
 
 
 def _blocking_failures(checks: dict[str, dict[str, Any]]) -> list[str]:
@@ -365,7 +396,7 @@ def run_analysis_rewrite(input_json: dict[str, Any], docs: list[dict[str, Any]],
     """The analysis agent corrects its own output: the same input, its previous answer, and the
     checks it failed. It returns the whole analysis again: findings are cited by the questions,
     changes and actions, so correcting one part alone can leave the citations pointing at the wrong
-    finding (tried on 2026-10-23 and dropped). The references carry over."""
+    finding (tried and dropped). The references carry over."""
     user_text = json.dumps({**input_json, "history": history_for_model(docs)}, ensure_ascii=False)
     out = _analysis_call([
         SystemMessage(content=ANALYSIS_AGENT_SYSTEM),
@@ -395,7 +426,7 @@ def evaluation_node(state: PurchasingState):
         result = None
     else:
         report, result = run_evaluation_agent(state["supplier"], items, analysis, history_docs=docs,
-                                              snapshot_date=snapshot)
+                                              snapshot_date=snapshot, code=code)
         checks, failed, judged = result["checks"], _blocking_failures(result["checks"]), True
     feedback = (ANALYSIS_REVISION_REQUEST.replace("{failures}", "\n".join(f"- {line}" for line in failed))
                 if failed and rewrite_left else "")
@@ -440,7 +471,7 @@ def report_node(state: PurchasingState):
     md = documents.render_analysis_report(
         state["supplier"], state["snapshot_date"], state["items"], analysis,
         state.get("history_docs") or [], (analysis.get("references") or {}).get("window"),
-        lines, state.get("run_id") or "")
+        list(lines) + (state.get("history_notes") or []), state.get("run_id") or "")
     return {"report_md": md}
 
 def approval_node(state: PurchasingState):
@@ -473,7 +504,7 @@ def finish_node(state: PurchasingState):
     before submitting (the judge's results arrive only now, as the documents do not wait for
     them). The analysis report gets the analysis checks not passed at its top, so a buyer who
     receives only the report (every item Low) still sees when its conclusion needs checking.
-    The quality-check document, with every result, goes to the operator (2026-10-28)."""
+    The quality-check document, with every result, goes to the operator."""
     update = {"report_md": documents.fill_check_notes(state.get("report_md") or "",
                                                       [state.get("evaluation_result") or {}]),
               "pr_md": documents.fill_check_notes(
@@ -514,11 +545,12 @@ def email_draft_node(state: PurchasingState):
 LEAK_KEYWORDS = ["stock level", "weeks to oos", "risk level", "internal analysis", "replenishment timeline", "wks_to_oos"]
 
 
-def check_email(email_text: str, other_refs: list[dict]) -> dict[str, Any]:
+def check_email(email_text: str, other_refs: list[dict], points: list[str] | None = None) -> dict[str, Any]:
     """The email validator, on the email agent's own text (the item lines, written in code, are not
     part of it). In code: internal terms, and items outside the email named by name or code. Then
-    the model (AGENT_MODELS["email_validator"]): internal information, a past problem of the
-    supplier, items outside the email referred to in other words. Returns passed, check, feedback."""
+    the model (AGENT_MODELS["email_validator"]): internal information, anything said about the
+    supplier's past that the points to clarify (points) do not say, items outside the email
+    referred to in other words. Returns passed, check, feedback."""
     email = documents.email_for_check(email_text)
     leaks = [k for k in LEAK_KEYWORDS if k in email.lower()]
     if leaks:
@@ -529,9 +561,11 @@ def check_email(email_text: str, other_refs: list[dict]) -> dict[str, Any]:
                 "feedback": f"Names {', '.join(named)}, which {'is' if len(named) == 1 else 'are'} not part of this "
                             f"order; leave {'it' if len(named) == 1 else 'them'} out."}
     others = ", ".join(r["item_name"] for r in other_refs if r.get("item_name")) or "(none)"
+    listed = "\n".join(f"- {p}" for p in points or []) or "(none)"
     out = _llm(AGENT_MODELS["email_validator"], AGENT_EFFORT["email_validator"]).invoke([
         SystemMessage(content=EMAIL_VALIDATOR_SYSTEM),
-        HumanMessage(content=EMAIL_VALIDATOR_TEMPLATE.replace("{email}", email).replace("{other_items}", others)),
+        HumanMessage(content=EMAIL_VALIDATOR_TEMPLATE.replace("{email}", email).replace("{other_items}", others)
+                     .replace("{points}", listed)),
     ])
     # .text joins the text blocks; a Claude model that thinks returns a list of blocks as content
     result = (out.text if hasattr(out, "text") else str(out.content)).strip()
@@ -545,7 +579,9 @@ def check_email(email_text: str, other_refs: list[dict]) -> dict[str, Any]:
 def validator_node(state: PurchasingState):
     """The email validator (check_email); a fail sends the email back to be rewritten."""
     refs = documents.email_other_items(state["snapshot_date"], state["items"], state["analysis_output"])
-    res = check_email(state["email_text"], refs)
+    points = documents.email_input(state["snapshot_date"], state["supplier"], state["items"],
+                                   state["analysis_output"])["points_to_clarify"]
+    res = check_email(state["email_text"], refs, points)
     return {"is_valid_email": res["passed"], "correction_feedback": res["feedback"],
             "validation_log": [{"attempt": state.get("iteration_count", 0), "check": res["check"],
                                 "passed": res["passed"], "feedback": res["feedback"]}]}
@@ -558,8 +594,8 @@ def should_continue(state: PurchasingState):
 def email_doc_node(state: PurchasingState):
     """The email draft: everything but the requests is written in code (greeting, purpose, item
     lines, closing, signature, draft note); the validator sees only the agent's requests. When the
-    last draft still failed the validator, it is kept and the draft note says why
-    (2026-10-25)."""
+    last draft still failed the validator, it is kept and the draft note
+    says why."""
     failure = "" if state.get("is_valid_email") else (state.get("correction_feedback") or "the reason was not recorded")
     md, problems = documents.render_email(state.get("email_text") or "", state["items"], state["analysis_output"],
                                           state["supplier"], check_failure=failure,
@@ -570,7 +606,7 @@ def email_doc_node(state: PurchasingState):
 
 def email_check_node(state: PurchasingState):
     """E4-E7 on the final email, by the judge, as the email models were compared: warnings shown in
-    the email's draft note, no rewrite (2026-10-29). The validator's E1-E3 come first."""
+    the email's draft note, no rewrite. The validator's E1-E3 come first."""
     payload = documents.email_input(state["snapshot_date"], state["supplier"], state["items"], state["analysis_output"])
     requests = documents.email_parts(state.get("email_text") or "")[0]["requests"]
     return {"email_check": email_checks(payload, requests, judge=judge_for("email_judge"), retries=settings.judge_retries)}
@@ -583,7 +619,7 @@ def email_check_node(state: PurchasingState):
 
 # Each branch is a graph of its own, run as one node. LangGraph runs a graph in steps, and a step
 # ends only when every node in it has finished, so two branches laid side by side in one graph wait
-# for each other at every step (measured 2026-11-18: about 30 s for the documents, as when the
+# for each other at every step (measured: about 30 s for the documents, as when the
 # email waited for the purchase request). As one node each, the documents take as long as the
 # longer branch. The email's input comes from the analysis and code's figures, not from the
 # purchase request, so neither branch needs the other.
@@ -640,7 +676,7 @@ documents_flow.set_entry_point("report")
 
 def after_report(state: PurchasingState) -> str | list[str]:
     """Every item still Low after the analysis: the run ends with the analysis report, whose Summary
-    says so; no purchase request, check or email (2026-10-25). Otherwise both branches start."""
+    says so; no purchase request, check or email. Otherwise both branches start."""
     if not documents.items_to_request(state["items"], state["analysis_output"], state["snapshot_date"]):
         return "end"
     return ["purchase_request", "email"]

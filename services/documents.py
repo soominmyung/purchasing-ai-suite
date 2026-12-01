@@ -87,7 +87,7 @@ def requested_items(items: list[dict]) -> list[dict]:
 
 
 # Written into the analysis report's Summary when every item is still Low after the analysis; the
-# run ends with the report (2026-10-25)
+# run ends with the report
 NOTHING_TO_REQUEST = ("**No purchase request or supplier email was prepared:** every item is Low risk after this "
                       "analysis, with its latest order date months away.")
 
@@ -211,15 +211,15 @@ def _overdue_notes(items: list[dict]) -> list[str]:
 
 # ----------------------------------------------------------------------------- findings
 
-def number_findings(analysis: dict, items: list[dict], history_docs: list[dict], supplier: str) -> list[dict]:
+def number_findings(analysis: dict, items: list[dict], supplier: str) -> list[dict]:
     """
     The findings as the report shows them, numbered F1, F2, … in two groups: those from the
     documents first, then those from the stock figures; in each, findings about the supplier as a
     whole first, then items most urgent first (by risk after any lead-time change), each item's
     findings in the order written.
     Findings are the facts worth reporting; an item no document names gets no line saying so
-    (removed 2026-10-24: it repeated one sentence per item and was not a finding).
-    Each entry: {label, id (the model's id), items, text, documents, stock, code}.
+    (removed: it repeated one sentence per item and was not a finding).
+    Each entry: {label, id (the model's id), items, text, documents, stock}.
     """
     order = {str(it.get("item_code")): n for n, it in enumerate(ordered_items(with_lead_times(items, analysis, None)))}
     names = {str(it.get("item_code")): str(it.get("item_name")) for it in items}
@@ -231,7 +231,7 @@ def number_findings(analysis: dict, items: list[dict], history_docs: list[dict],
         codes = [c for c in _codes(f) if c in names]
         entries.append({"id": f.get("id"), "items": codes, "text": str(f.get("text") or "").strip(),
                         "documents": [d for d in _list(basis.get("documents")) if isinstance(d, int)],
-                        "stock": bool(basis.get("stock")), "code": False,
+                        "stock": bool(basis.get("stock")),
                         "_group": min((order[c] for c in codes), default=-1), "_n": n})
     entries.sort(key=lambda e: (e["stock"], e["_group"], e["_n"]))
     for k, e in enumerate(entries, 1):
@@ -341,7 +341,7 @@ def _proposal_lines(items: list[dict], analysis: dict, labels: dict, supplier: s
     return lines
 
 
-def _order_by(it: dict, ch: dict | None = None) -> str:
+def _order_by(it: dict) -> str:
     """The latest order date: after a lead-time change "old → new", highlighted; a date on or
     before the snapshot date shown as the snapshot date with an asterisk (see _overdue_notes)."""
     old = it.get("recommended_latest_po_date") or "N/A"
@@ -360,10 +360,10 @@ def _quantity(it: dict, ch: dict) -> str:
 
 
 def _doc_about(doc: dict) -> str:
+    """What a history document is about, as shown in the Referenced Documents table."""
     items = ", ".join(doc.get("items") or doc.get("item_codes") or [])
-    if doc.get("supplier"):
-        return f"{doc['supplier']} — {items}" if items else f"{doc['supplier']} (supplier-wide)"
-    return f"{items} (any supplier)" if items else "-"
+    supplier = doc.get("supplier") or "-"
+    return f"{supplier} — {items}" if items else f"{supplier} (supplier-wide)"
 
 
 def _docs_table(rows: list[tuple[int, dict]]) -> list[str]:
@@ -466,12 +466,12 @@ def render_analysis_report(supplier: str, snapshot_date: str, items: list[dict],
                            history_docs: list[dict], window: dict | None,
                            data_issue_lines: list[str], run_id: str) -> str:
     analysis = analysis if isinstance(analysis, dict) else {}
-    numbered = number_findings(analysis, items, history_docs, supplier)
+    numbered = number_findings(analysis, items, supplier)
     labels = _labels(numbered)
     changes = changes_by_item(analysis)
     items = with_lead_times(items, analysis, snapshot_date)
     # CHECK_NOTES: the analysis checks not passed, filled in by agents.finish_node (empty when all
-    # passed), so a buyer sees at the top whether the conclusion needs checking (2026-10-28)
+    # passed), so a buyer sees at the top whether the conclusion needs checking
     out = [f"# Purchasing Analysis — {supplier}", "", *_date_header(snapshot_date), "", CHECK_NOTES]
     if data_issue_lines:
         out += [DATA_ISSUES_HEADING, *[f"- {ln}" for ln in data_issue_lines], ""]
@@ -534,12 +534,12 @@ def approval_input(supplier: str, items: list[dict], analysis: dict, history_doc
     findings, changes and actions about them or about the supplier as a whole. Findings carry
     the numbers of their documents, which Justification cites. Figures are after any lead-time
     change."""
-    numbered = number_findings(analysis, items, history_docs, supplier)
+    numbered = number_findings(analysis, items, supplier)
     items = with_lead_times(items, analysis, snapshot_date)
     req = requested_items(items)
     codes = {str(it.get("item_code")) for it in req}
     findings = [{"about": e["subject"], "text": e["body"], "documents": e["documents"]}
-                for e in numbered if not e["code"] and _concerns(e["items"], codes)]
+                for e in numbered if _concerns(e["items"], codes)]
     changes = []
     entries = lead_time_entries(analysis)
     for it in req:
@@ -601,7 +601,7 @@ def render_purchase_request(supplier: str, snapshot_date: str, items: list[dict]
                             history_docs: list[dict], approval: dict | None, run_id: str) -> tuple[str, list[str]]:
     """The purchase request draft. Returns (markdown, problems found in the approval text)."""
     analysis = analysis if isinstance(analysis, dict) else {}
-    labels = _labels(number_findings(analysis, items, history_docs, supplier))
+    labels = _labels(number_findings(analysis, items, supplier))
     items = with_lead_times(items, analysis, snapshot_date)
     req = requested_items(items)
     codes = {str(it.get("item_code")) for it in req}
@@ -706,7 +706,7 @@ def email_item_lines(items: list[dict], analysis: dict) -> list[str]:
     return lines
 
 
-# The email's fixed parts, written in code: the agent writes only the requests (2026-10-23).
+# The email's fixed parts, written in code: the agent writes only the requests.
 EMAIL_PURPOSE = ("We are planning a possible order of the following items and would be grateful for your "
                  "input before we issue a formal purchase order.")
 EMAIL_CLOSING = "Thank you in advance; we look forward to your reply."
@@ -745,7 +745,7 @@ def render_email(email_text: str, items: list[dict], analysis: dict, supplier: s
     note = _red(EMAIL_NOTE)
     if check_failure:
         note += "  \n" + _red(f"The email check still failed after {drafts} drafts; check before sending: {check_failure}")
-    # CHECK_NOTES: the judge's E4-E7 not passed, filled in by agents.finish_node (2026-10-29)
+    # CHECK_NOTES: the judge's E4-E7 not passed, filled in by agents.finish_node
     blocks = [note + "\n\n" + CHECK_NOTES, f"Dear {supplier} Team,", EMAIL_PURPOSE, "\n".join(email_item_lines(items, analysis)),
               parts["requests"], EMAIL_CLOSING, "\n".join(SIGNATURE)]
     return "\n\n".join(b for b in blocks if b) + "\n", problems

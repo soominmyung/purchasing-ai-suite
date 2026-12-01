@@ -204,12 +204,10 @@ def compute_suggested_quantity_at_latest_delivery(
     weekly_demand = stock / wks
     target_stock_at_delivery = weekly_demand * COVERAGE_WEEKS_AFTER_DELIVERY
     order_qty = target_stock_at_delivery
-    if order_qty <= 0:
-        return 0
     return int(order_qty) + (1 if order_qty % 1 else 0)
 
 
-def _system_notes(stock: float | None, wks: float | None, issues: list[dict], gap: float | None) -> list[str]:
+def _system_notes(wks: float | None, issues: list[dict], gap: float | None) -> list[str]:
     notes = []
     for issue in issues:
         if issue["status"] == "missing":
@@ -245,7 +243,7 @@ def build_item(snapshot_date: str, item_code: Any, item_name: Any,
         "suggested_quantity": compute_suggested_quantity_at_latest_delivery(available_stock_raw, wks_to_oos_raw),
         **rec,
         "data_issues": issues,
-        "system_notes": _system_notes(stock, wks, issues, gap),
+        "system_notes": _system_notes(wks, issues, gap),
     }
 
 

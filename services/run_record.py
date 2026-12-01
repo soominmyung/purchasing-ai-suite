@@ -11,7 +11,7 @@ taken, tokens per model and any error.
 These files contain the company data that is kept out of LangSmith,
 so the folder needs restricted access and a retention period.
 
-Run statistics (2026-10-28): besides the JSON, each run appends flat rows to two CSV files
+Run statistics: besides the JSON, each run appends flat rows to two CSV files
 in the same folder, which open in Excel and can be filtered and pivoted as the operator needs:
   run_stats.csv      one row per supplier group: verdict, rewrites, email drafts, time, tokens
   check_results.csv  one row per check per analysis attempt and per purchase-request check
