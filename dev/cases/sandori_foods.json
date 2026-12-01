@@ -1,0 +1,36 @@
+{
+  "name": "sandori_foods",
+  "purpose": "One food supplier whose history exercises each step of a run, kept as a short worked example: a supplier-wide notice of lead times four weeks longer, which raises two items' risk and brings every order date forward (Sandori Gochujang 1kg High to Critical with a 2-week gap, Sandori Sesame Oil 320ml Medium to High); a supplier-wide hold over export paperwork that the supplier says it has fixed, which the analysis asks about and the supplier email may refer to only as the analysis does; two-year supermarket listings for one item that start in the week its order arrives, forecast to raise its UK sales by 25% and not yet in the sales figures, which supports a larger order quantity (2,600 to 3,250). The Critical item Sandori Pork Dumpling 1kg has no document, so its bridging action rests on the stock figures alone. Sandori Dried Kelp 500g stays Low and is left out of the purchase request and the email. Not part of the evaluation set.",
+  "csv": "SnapshotDate,2025-04-05\n\nItemCode,ItemName,SupplierName,AvailableStock,WksToOOS\n610001,Sandori Pork Dumpling 1kg,Sandori Foods,500,10\n610002,Sandori Gochujang 1kg,Sandori Foods,2000,20\n610003,Sandori Seasoned Seaweed 40g,Sandori Foods,2400,24\n610004,Sandori Sesame Oil 320ml,Sandori Foods,2800,28\n610005,Sandori Dried Kelp 500g,Sandori Foods,4500,50\n",
+  "run_date": "2025-04-06",
+  "history": [
+    {
+      "supplier": "Sandori Foods",
+      "items": [],
+      "item_codes": [],
+      "date": "2025-03-12",
+      "source": "sandori_lead_time_notice_2025-03.docx",
+      "text": "Sandori Foods announced that from 1 April 2025 lead times for all products are four weeks longer while a main packaging line is refitted; the supplier expects this to last until the end of 2025."
+    },
+    {
+      "supplier": "Sandori Foods",
+      "items": [],
+      "item_codes": [],
+      "date": "2024-12-02",
+      "source": "sandori_customs_hold_2024-11.docx",
+      "text": "Sandori Foods shipments were held for three weeks in November 2024 after an export health-certificate documentation error at Felixstowe; the supplier says it has since updated how its export paperwork is checked."
+    },
+    {
+      "supplier": "Sandori Foods",
+      "items": [
+        "Sandori Seasoned Seaweed 40g"
+      ],
+      "item_codes": [
+        "610003"
+      ],
+      "date": "2025-03-20",
+      "source": "sandori_seaweed_new_listings_2025-03.docx",
+      "text": "Two UK supermarket chains have confirmed two-year listings of Sandori Seasoned Seaweed 40g, starting in the week of 22 September 2025. The UK sales team forecasts weekly UK sales of the item 25% above the current level from that week on. Current sales figures do not include these listings, and Sales has asked for stock arriving from mid-September 2025 to be planned at the higher level."
+    }
+  ]
+}
