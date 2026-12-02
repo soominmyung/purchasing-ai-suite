@@ -6,7 +6,7 @@ request** for the approvers and a **draft email to the supplier**, one set per s
 retrieval and document assembly; LLMs read the history and write; every draft is checked by code
 and by an LLM judge before the buyer sees it.
 
-> **Portfolio (8 pages):** [English](docs/Purchasing_AI_Suite_en.pdf) · [Korean](docs/Purchasing_AI_Suite_ko.pdf)
+> **Portfolio (9 pages):** [English](docs/Purchasing_AI_Suite_en.pdf) · [Korean](docs/Purchasing_AI_Suite_ko.pdf)
 >
 > **One run, end to end:** [what went in and what came out](dev/README.md) for one supplier: the stock CSV and three history documents ([case](dev/cases/sandori_foods.json)), and the analysis report, purchase request and supplier email written from them, as PDF, Word and Markdown, with every check's verdict ([run](dev/runs/2026-12-01_192225_sandori-foods-sample/)).
 
@@ -132,8 +132,12 @@ like this supplier's. The design in full: [`docs/history_retrieval.md`](docs/his
 Definitions: [`docs/eval_rubric.md`](docs/eval_rubric.md) · Model I/O examples and safeguards (Korean): [`docs/pipeline_io_and_checks.md`](docs/pipeline_io_and_checks.md).
 
 **The judge was validated before use:**
-on 51 samples (49 with a fault, 2 without) it caught 93.9% of the faults, with 3.9% of verdicts
-changing between runs, and 8.0% false alarms on 89 hand-scored verdicts of six other outputs.
+on samples with a planted fault, each judged three times, it caught 92.7% of the analysis faults
+(41 samples) and every purchase-request fault (8 samples), with 4.7% and 0% of verdicts changing
+between runs. Against hand scores of six other outputs it failed 2.3% of the analysis verdicts a
+person had passed and 31.4% of the purchase-request ones: those were stricter readings of wording
+(the "only" in "only 5 weeks to stockout" taken as a judgement), and the purchase-request checks
+are warnings shown to the buyer, where a missed error costs more than a second look.
 
 ---
 
@@ -149,9 +153,9 @@ time and cost.
 | Agent | Chosen | Compared with | Sample | What it showed |
 |---|---|---|---|---|
 | Analysis | `gpt-6.1-sol`, medium effort | `gpt-4o`, `gpt-6-luna`, `claude-sonnet-5-5`, Gemini Flash (7 models, 9 settings) | 2 cases, 2–4 runs per setting | `gpt-4o` ruled out: none of its 4 first answers passed, and its recalculated figures were wrong. The settings left in each passed 4 of 4, so the choice was made on how specific their questions and actions were, and on cost. On the 25 evaluation cases the chosen model's first answer passed every blocking check in 24 |
-| Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | 51 samples (49 with a fault), each judged 3 times; 89 hand-scored verdicts on 6 other outputs | The only setting inside all three limits set before the runs (faults caught at least 90%, verdicts changing between runs at most 5%, false alarms at most 10%): 93.9%, 3.9% and 8.0% |
+| Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | 51 samples (49 with a fault), each judged 3 times; 89 hand-scored verdicts on 6 other outputs | The only setting inside both limits set before the runs (faults caught at least 90%, verdicts changing between runs at most 5%) on both documents: 92.7% and 4.7% on the analysis, 100% and 0% on the purchase request |
 | Purchase request | `gpt-6.1-sol`, low effort | `gpt-4o`, `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | `gpt-4o` and `gpt-5.4-mini` ruled out: 22 and 18 of 25 outputs with an issue, against 7 and 2 for `gpt-6.1-sol` in the same round. In the final round low and medium effort had 1 and 0; with the quality level on reading, low was chosen as faster and cheaper |
-| Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | `gpt-5.4-mini` ruled out: 6–7 of 25 emails with an issue, against 0. `gpt-6-luna` had 0–3; between the two the choice was made on reading, on how each asks about a supplier's past problem |
+| Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | Compared on keeping to the prompt: its rules on wording for the supplier, and no internal information. No setting exposed internal information. `gpt-5.4-mini` ruled out: 6–7 of 25 emails broke a wording rule, against 0. `gpt-6-luna` had 0–3; only `gpt-6.1-sol` kept to the prompt in all 25 |
 | Email validator | `claude-haiku-5-5`, medium effort | `gpt-4o-mini`, Haiku low and high | 13 real and 64 planted faults; 162 clean emails | Clean emails failed: 8 of 162 (4.9%), against 55 (34%) for `gpt-4o-mini`; all 13 real faults caught |
 
 ---

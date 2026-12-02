@@ -76,11 +76,11 @@ Every file in the repository, by folder. The overview of the system is in [`READ
 
 | File | What it is |
 |---|---|
-| `Purchasing_AI_Suite_en.pdf` | Portfolio, English (8 pages) |
-| `Purchasing_AI_Suite_ko.pdf` | Portfolio, Korean (8 pages) |
+| `Purchasing_AI_Suite_en.pdf` | Portfolio, English (9 pages) |
+| `Purchasing_AI_Suite_ko.pdf` | Portfolio, Korean (9 pages) |
 | `images/pipeline.png` | The pipeline diagram in the README |
 | `images/example_analysis_report.png`, `example_purchase_request.png`, `example_supplier_email.png` | First pages of the worked example's three drafts, shown in the README and in `dev/README.md` |
-| `eval_rubric.md` | The five criteria the 36 checks test, what each check needs to pass, severity, what happens on a failure |
+| `eval_rubric.md` | The six criteria the 36 checks test, what each check needs to pass, severity, what happens on a failure |
 | `pipeline_io_and_checks.md` | Model input and response examples, and the prompt and code safeguards behind all 36 checks (Korean) |
 | `stock_figures.md` | How code works out each stock figure from the snapshot date (English and Korean) |
 | `history_retrieval.md` | History retrieval as metadata-based RAG: how a document enters the store, which documents an analysis is given, what is not retrieved and where that shows, the sync log (English and Korean) |

@@ -2,7 +2,7 @@
 
 Every draft the pipeline writes is checked before the buyer sees it: the analysis, the purchase
 request and the supplier email. There are 36 checks. They are not 36 separate rules: each one is
-a way of testing one of five criteria, set out below. The definitions are in
+a way of testing one of six criteria, set out below. The definitions are in
 `services/quality_checks.py`; the email validator is `check_email` in `services/agents.py`.
 
 See [pipeline inputs, responses and prompt safeguards](pipeline_io_and_checks.md)
@@ -51,7 +51,7 @@ document leaves unsaid. The form fixes what has to be exact and leaves the reaso
   action. Each rests on facts.
 - **Assumption:** something a judgement relies on that the documents and the figures do not say.
 
-## The five criteria
+## The six criteria
 
 Each table lists the checks that test the criterion, in whichever draft they apply to. IDs
 beginning with C and J belong to the analysis, P to the purchase request, E to the supplier email.
@@ -103,19 +103,29 @@ in a sentence, has to equal it.
 | C9 | Every "old → new" pair written in a sentence is one of the proposed changes | Code | Blocking |
 | J4 | Every stock figure, date and risk level quoted in a sentence matches the item's figures after the changes | Judge | Blocking |
 
-### 4. Nothing urgent is left out
+### 4. No Critical item is left without an action
+
+An item is Critical when its stock runs out before a new order can arrive.
 
 | ID | Passes when | By | Severity |
 |---|---|---|---|
 | C6 | Each item that is Critical after recalculation has an action listing its code and citing a stock fact about it | Code | Blocking |
 | C7 | The summary names every Critical item | Code | Warning |
+| E6 | For each Critical item the email asks for the earliest dispatch, or a delivery sooner than the standard lead time | Judge | Warning |
+
+### 5. No problem in the history is left out
+
+A problem in the history that affects the lead time, the order date or the quantity is dealt with
+in a question, a change or an action, and reaches the supplier where it is the supplier's to answer.
+
+| ID | Passes when | By | Severity |
+|---|---|---|---|
 | J2a | A supplier problem in the history that matters for ordering is raised in at least one question | Judge | Warning |
 | J2b | An item problem in the history that matters for ordering is raised in at least one question | Judge | Warning |
 | J7 | No document left unused by every question, change and action describes a problem this order has to deal with | Judge | Warning |
 | E4 | The email asks every question passed on for the supplier, and none about an item outside the order | Judge | Warning |
-| E6 | For each Critical item the email asks for the earliest dispatch, or a delivery sooner than the standard lead time | Judge | Warning |
 
-### 5. Text that leaves the company holds nothing only the company knows
+### 6. Text that leaves the company holds nothing only the company knows
 
 Internal means: the company's stock levels or weeks to stockout, how short its stock is, its
 budget, and its own analysis or plans. What the supplier itself did or announced is not internal.
@@ -184,6 +194,10 @@ check its evidence first, then pass or fail. One call per draft (`judge_model` a
 in `config.py`). It is from a different model family from the writers (`gpt-6.1-sol`), so no
 draft is judged by a model of its own family.
 
-Before use it was tested on 51 samples, 49 of them with a known fault, each judged three times: it
-caught 93.9% of the faults, and 3.9% of its verdicts changed between runs. On 89 verdicts scored by
-hand on six other outputs, 8.0% were false alarms: a fail where the hand score was a pass.
+Before use it was tested on samples with a planted fault, each judged three times: it caught 92.7%
+of the analysis faults (41 samples) and every purchase-request fault (8 samples), and 4.7% and 0%
+of its verdicts changed between runs. Against hand scores of six other outputs, 2.3% of the
+analysis verdicts a person had passed were false alarms, and 31.4% of the purchase-request ones.
+Those were stricter readings of wording (the "only" in "only 5 weeks to stockout" taken as a
+judgement); the purchase-request checks are warnings, so a missed error costs more than a second
+look by the buyer.

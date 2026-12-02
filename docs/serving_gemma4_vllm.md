@@ -88,8 +88,9 @@ answer was scored by the production checks (`services/quality_checks.evaluate_an
     estimate to be confirmed), and no item the reason applies to is left out;
   - J4: figures quoted in the text match the figures after the changes;
   - J5: questions marked for the supplier reveal nothing internal.
-- **The judge was validated before use:** it caught 93.9% of 51 seeded
-  faults, with 8.0% false alarms on 89 hand-scored verdicts.
+- **The judge was validated before use:** on analyses with a planted fault it caught 92.7% of
+  the faults (41 samples, each judged three times), with 2.3% false alarms against hand-scored
+  verdicts.
 - **Verdict:** ready only if every blocking check passed.
 
 fp8 and the second bf16 run were run 6 cases at a time; the first bf16 run is the screening
