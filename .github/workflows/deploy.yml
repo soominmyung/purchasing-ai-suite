@@ -39,7 +39,9 @@ jobs:
       # Settings of the demo. TRUST_FORWARDED_FOR: behind Cloud Run's proxy, the daily limit counts
       # each visitor rather than the proxy. DELIVER_EVALUATION_REPORT: the quality report comes back
       # with the drafts. RUN_DATE: the example case, whose snapshot is 2025-04-05, is run as of the
-      # next day.
+      # next day. --timeout: a request lasts as long as its run, and a run that uses every rewrite
+      # of the analysis takes about five minutes for one supplier, which is Cloud Run's default
+      # limit; fifteen minutes leaves room for that and for a CSV with several suppliers.
       - name: Deploy to Cloud Run
         run: |-
           gcloud run deploy ${{ env.SERVICE_NAME }} \
@@ -47,4 +49,5 @@ jobs:
             --region ${{ env.REGION }} \
             --platform managed \
             --allow-unauthenticated \
+            --timeout 900 \
             --set-env-vars "OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }},CLAUDE_API_KEY=${{ secrets.CLAUDE_API_KEY }},API_ACCESS_TOKEN=${{ secrets.API_ACCESS_TOKEN }},LANGCHAIN_TRACING_V2=${{ secrets.LANGCHAIN_TRACING_V2 }},LANGSMITH_TRACING=${{ secrets.LANGCHAIN_TRACING_V2 }},LANGCHAIN_API_KEY=${{ secrets.LANGCHAIN_API_KEY }},LANGCHAIN_PROJECT=${{ secrets.LANGCHAIN_PROJECT }},RUN_DATE=2025-04-06,TRUST_FORWARDED_FOR=true,DELIVER_EVALUATION_REPORT=true"
