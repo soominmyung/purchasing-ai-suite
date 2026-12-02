@@ -1,7 +1,8 @@
 """
 Save markdown/plain text to Word (.docx).
 Output folders: output/analysis, output/pr, output/email_draft, output/evaluation.
-Markdown pipe tables (| a | b |) are converted to real Word tables.
+Markdown pipe tables (| a | b |) are converted to real Word tables, as wide as the text, each
+column's width following what it holds.
 markdown_to_docx_bytes() builds .docx in memory (no disk) for stream/base64 download.
 """
 import io
@@ -9,8 +10,11 @@ import re
 from pathlib import Path
 
 from docx import Document
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE
 from docx.enum.text import WD_COLOR_INDEX
-from docx.shared import RGBColor
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Mm, Pt, RGBColor
 
 OUTPUT_ROOT = Path(__file__).resolve().parent.parent / "output"
 ANALYSIS_DIR = OUTPUT_ROOT / "analysis"
@@ -90,8 +94,9 @@ _INLINE = re.compile(r"(\*\*|\*|==|\[\[red\]\]|\[\[/red\]\])")
 RED = RGBColor(0xC0, 0x00, 0x00)
 
 
-def _add_runs(paragraph, text: str, bold: bool = False) -> None:
-    """Write text into a paragraph as runs, applying the inline marks."""
+def _add_runs(paragraph, text: str, bold: bool = False, size: float | None = None) -> None:
+    """Write text into a paragraph as runs, applying the inline marks. A newline in the text
+    becomes a line break inside the paragraph; size is the font size in points."""
     state = {"**": bold, "*": False, "==": False, "red": False}
     for part in _INLINE.split(text):
         if part in ("**", "*", "=="):
@@ -100,15 +105,22 @@ def _add_runs(paragraph, text: str, bold: bool = False) -> None:
         if part in ("[[red]]", "[[/red]]"):
             state["red"] = part == "[[red]]"
             continue
-        if not part:
-            continue
-        run = paragraph.add_run(part)
-        run.bold = state["**"] or None
-        run.italic = state["*"] or None
-        if state["=="]:
-            run.font.highlight_color = WD_COLOR_INDEX.YELLOW
-        if state["red"]:
-            run.font.color.rgb = RED
+        for number, piece in enumerate(part.split("\n")):
+            if not piece and not number:
+                continue
+            run = paragraph.add_run()
+            if number:
+                run.add_break()
+            if piece:
+                run.add_text(piece)
+            run.bold = state["**"] or None
+            run.italic = state["*"] or None
+            if size:
+                run.font.size = Pt(size)
+            if state["=="]:
+                run.font.highlight_color = WD_COLOR_INDEX.YELLOW
+            if state["red"]:
+                run.font.color.rgb = RED
 
 
 def markdown_for_web(text: str) -> str:
@@ -118,33 +130,168 @@ def markdown_for_web(text: str) -> str:
     return re.sub(r"==(.+?)==", r"**\1**", text)
 
 
+# The page: A4 with 20 mm side margins, which leaves the text and the tables 170 mm.
+PAGE_WIDTH, PAGE_HEIGHT, SIDE_MARGIN = Mm(210), Mm(297), Mm(20)
+TABLE_FONT_PT = 9.5      # tables are set a point and a half under the body text
+CELL_PADDING_PT = 5.4    # Word's left and right margin inside a cell (0.19 cm)
+LINE_FILL = 0.85         # how full a wrapped line of words is on average
+TIDY = 0.2               # what a line saved inside a cell is worth, against a line off the row's height
+SIGNING_ROW_HEIGHT = Mm(15)  # a row that is signed by hand: about three lines of the body text
+
+# Advance widths of Cambria, the body font, in thousandths of the font size. A column's width is
+# worked out from these, so that a date or a figure is never given less room than it needs.
+_EM = dict(zip(
+    " 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.,:;'\"()[]/_%&—–→∗`",
+    (220, 554, 554, 554, 554, 554, 554, 554, 554, 554, 554,
+     488, 547, 441, 555, 488, 303, 494, 552, 278, 266, 524, 271, 832, 558, 531, 556, 547, 414, 430, 338, 552, 504, 774, 483, 504, 455,
+     623, 611, 563, 662, 575, 537, 611, 687, 324, 307, 629, 537, 815, 681, 653, 568, 653, 621, 496, 593, 648, 604, 921, 571, 570, 538,
+     332, 205, 205, 264, 264, 237, 393, 382, 382, 350, 350, 490, 371, 890, 688, 1000, 500, 838, 483, 285)))
+
+
+def _new_document() -> Document:
+    doc = Document()
+    section = doc.sections[0]
+    section.page_width, section.page_height = PAGE_WIDTH, PAGE_HEIGHT
+    section.left_margin = section.right_margin = SIDE_MARGIN
+    return doc
+
+
+def _text_width(text: str, bold: bool = False) -> float:
+    """The width of a table cell's text on one line, in points, a little on the generous side.
+    Characters outside the table of widths count as 0.6 of the font size, Korean and other
+    full-width characters as the whole of it."""
+    plain = _INLINE.sub("", text)
+    em = sum(_EM.get(c, 1000 if ord(c) > 0x2E7F else 600) for c in plain)
+    return em * TABLE_FONT_PT / 1000 * (1.09 if bold or "**" in text else 1.0) * 1.03
+
+
+def _is_change(text: str) -> bool:
+    """True for a short cell that holds a change, such as "2025-04-19 → 2025-04-05" or
+    "18 → 22 weeks"; a sentence that happens to contain an arrow is not one."""
+    plain = _INLINE.sub("", text)
+    return "→" in plain and len(plain) <= 40
+
+
+def _unbroken(text: str) -> list[str]:
+    """The pieces of a cell's text that stay on one line: its words, or, in a change, each side of
+    the arrow, the arrow staying with the side before it ("2025-04-19 →", "2025-04-05")."""
+    plain = _INLINE.sub("", text)
+    if not _is_change(text):
+        return plain.split()
+    sides = [side.strip() for side in plain.split("→")]
+    return [side + " →" for side in sides[:-1]] + sides[-1:]
+
+
+def _to_fill_in(rows: list[list[str]]) -> bool:
+    """True for a table left to be filled in by hand, such as the approval block with its names,
+    signatures and dates: under the header, every row holds text in its first cell only."""
+    return (len(rows) > 1 and max(len(row) for row in rows) > 1
+            and not any("".join(row[1:]).strip() for row in rows[1:]))
+
+
+def _column_widths(rows: list[list[str]], total: float) -> list[float]:
+    """Column widths in points that add up to total, the width of the text on the page.
+
+    Every column starts at the width of its longest word (_unbroken), so that no date or figure is split.
+    The room left is then handed out a little at a time, each time to the column where it shortens
+    the table most for its width: a column of long sentences gets wide, and a column of short
+    values (a date, "Pass", a quantity) gets what puts each value on one line and no more. What is
+    left over goes to the columns that still wrap, or to all of them when none does; in a table to
+    fill in by hand it goes to the empty columns, which are the ones written in."""
+    count = max(len(row) for row in rows)
+    padding = 2 * CELL_PADDING_PT
+    text = [[_text_width(row[j], i == 0) if j < len(row) else 0.0 for j in range(count)] for i, row in enumerate(rows)]
+    widths = [max((_text_width(word, i == 0) for i, row in enumerate(rows) if j < len(row)
+                   for word in _unbroken(row[j])), default=0.0) + padding for j in range(count)]
+    if sum(widths) >= total:  # too many columns for the page: every column shrinks alike
+        return [width * total / sum(widths) for width in widths]
+
+    def lines(needed: float, width: float) -> float:
+        """The lines a cell's text takes in a column of this width."""
+        inner = width - padding
+        return 1.0 if needed <= inner else max(2.0, needed / (LINE_FILL * inner))
+
+    step = (total - sum(widths)) / 150
+    while True:
+        spare = total - sum(widths)
+        cells = [[lines(needed, width) for needed, width in zip(row, widths)] for row in text]
+        best = (0.0, 0, 0.0)  # what a point of width saves, column, points to add
+        for j in range(count):
+            others = [max((c for k, c in enumerate(row) if k != j), default=0.0) for row in cells]
+            # either a small step, or exactly what puts one more of the column's cells on one line
+            for add in {step} | {row[j] + padding - widths[j] + 0.01 for row in text if row[j] + padding > widths[j]}:
+                if add > spare + 1e-6:
+                    continue
+                # a row is as tall as its tallest cell; a cell on fewer lines counts too, for less
+                saved = sum(max(row[j], other) - max(new, other) + TIDY * (row[j] - new)
+                            for row, other, new in zip(cells, others, (lines(r[j], widths[j] + add) for r in text)))
+                best = max(best, (saved / add, j, add))
+        if best[0] <= 1e-9:
+            break
+        widths[best[1]] += best[2]
+    spare = total - sum(widths)
+    wrapping = [j for j in range(count) if any(row[j] > widths[j] - padding for row in text)]
+    share = wrapping or (list(range(1, count)) if _to_fill_in(rows) else list(range(count)))
+    return [width + (spare / len(share) if j in share else 0.0) for j, width in enumerate(widths)]
+
+
 def _add_table_to_doc(doc: Document, rows: list[list[str]]) -> None:
-    """Add a Word table with the given rows. First row is header (bold)."""
+    """Add a Word table with the given rows, as wide as the text, its columns sized by
+    _column_widths. First row is header (bold). A table to fill in by hand gets rows high enough
+    to sign in, and stays on one page."""
     if not rows:
         return
     num_rows = len(rows)
     num_cols = max(len(r) for r in rows) if rows else 0
     if num_cols == 0:
         return
+    section = doc.sections[-1]
+    widths = _column_widths(rows, (section.page_width - section.left_margin - section.right_margin) / Pt(1))
     table = doc.add_table(rows=num_rows, cols=num_cols)
     table.style = "Table Grid"
+    table.autofit = False
+    # Word hangs a table's border out into the margin by the cell's own margin; this indent puts
+    # the border on the edge of the text, on both sides.
+    indent = OxmlElement("w:tblInd")
+    indent.set(qn("w:w"), str(round(CELL_PADDING_PT * 20)))
+    indent.set(qn("w:type"), "dxa")
+    table._tbl.tblPr.append(indent)
+    for j, width in enumerate(widths):
+        table.columns[j].width = Pt(width)
+    by_hand = _to_fill_in(rows)
     for i, row_cells in enumerate(rows):
-        for j, cell_text in enumerate(row_cells):
-            if j < num_cols:
-                paragraph = table.rows[i].cells[j].paragraphs[0]
-                _add_runs(paragraph, cell_text, bold=(i == 0))  # bold header row
+        if by_hand and i > 0:
+            table.rows[i].height, table.rows[i].height_rule = SIGNING_ROW_HEIGHT, WD_ROW_HEIGHT_RULE.AT_LEAST
+        for j in range(num_cols):
+            cell = table.rows[i].cells[j]
+            cell.width = Pt(widths[j])
+            if by_hand:
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+                # each row stays with the one after it, so that the block is signed on one page
+                cell.paragraphs[0].paragraph_format.keep_with_next = i < num_rows - 1
+            cell_text = row_cells[j] if j < len(row_cells) else ""
+            # a change that does not fit on one line ("2025-04-19 → 2025-04-05") breaks after its arrow
+            if _is_change(cell_text) and _text_width(cell_text, i == 0) > widths[j] - 2 * CELL_PADDING_PT:
+                cell_text = re.sub(r"\s*→\s*", " →\n", cell_text)
+            _add_runs(cell.paragraphs[0], cell_text, bold=(i == 0), size=TABLE_FONT_PT)  # bold header row
     doc.add_paragraph()
 
 
 def _content_to_docx_paragraphs(doc: Document, content: str) -> None:
-    """Convert markdown/plain to docx: headings, paragraphs, and real Word tables for pipe tables."""
-    lines = content.replace("\r\n", "\n").split("\n")
+    """Convert markdown/plain to docx: headings, paragraphs, and real Word tables for pipe tables.
+    Blank lines at the end add nothing, and a table that ends the document is followed by no
+    more than Word requires, so that a full last page is not followed by an empty one."""
+    lines = content.replace("\r\n", "\n").rstrip().split("\n")
     i = 0
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
         if not stripped:
-            doc.add_paragraph()
+            blank = doc.add_paragraph()
+            # the empty line under a heading stays with it, as the heading stays with what follows:
+            # a heading is not left at the foot of a page with its table or text on the next
+            if i > 0 and re.match(r"^#{1,3} ", lines[i - 1].strip()):
+                blank.paragraph_format.keep_with_next = True
             i += 1
             continue
         heading = re.match(r"^(#{1,3}) (.*)$", stripped)
@@ -171,11 +318,17 @@ def _content_to_docx_paragraphs(doc: Document, content: str) -> None:
         # indented lines keep their indent (continuations of a numbered entry)
         _add_runs(doc.add_paragraph(), line.rstrip() if line.startswith(" ") else stripped)
         i += 1
+    if _is_table_row(lines[-1]):
+        # Word keeps a paragraph after a table that ends the document. One point high and without
+        # spacing it stays on the table's page; at full height it can be left alone on a new page.
+        closing = doc.paragraphs[-1].paragraph_format
+        closing.space_before = closing.space_after = Pt(0)
+        closing.line_spacing = Pt(1)
 
 
 def save_markdown_to_docx(file_path: Path, content: str) -> Path:
     """Save markdown content as .docx file."""
-    doc = Document()
+    doc = _new_document()
     _content_to_docx_paragraphs(doc, content)
     file_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(file_path))
@@ -184,7 +337,7 @@ def save_markdown_to_docx(file_path: Path, content: str) -> Path:
 
 def markdown_to_docx_bytes(content: str) -> bytes:
     """Build .docx in memory (no disk), for files returned base64-encoded."""
-    doc = Document()
+    doc = _new_document()
     _content_to_docx_paragraphs(doc, content)
     buffer = io.BytesIO()
     doc.save(buffer)

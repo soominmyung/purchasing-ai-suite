@@ -4,7 +4,7 @@ The documents the pipeline produces, assembled in code from the analysis agent's
 - the analysis report, for the buyer: facts first (Findings), then the judgements that cite
   them (Critical Questions, Proposals, Recommended Actions), then the figures per item
 - the purchase request, for the approvers: a draft with the open questions and actions in a
-  red note, the approval agent's Purpose and Justification, the items table and the
+  red note, the items table, the approval agent's Purpose and Justification and the
   documents Justification cites
 - the supplier email: the email agent's text with the item lines written here
 
@@ -597,9 +597,28 @@ def renumber_citations(texts: list[str], n_docs: int) -> tuple[list[str], list[i
     return [_DOC_CITE.sub(sub, t or "") for t in texts], order, problems
 
 
+# Short forms that end in a full stop without ending a sentence.
+_NOT_A_SENTENCE_END = re.compile(r"\b(?:Co|Ltd|Inc|Corp|Mr|Mrs|Ms|Dr|St|No|vs|approx|e\.g|i\.e|[A-Za-z])\.$")
+
+
+def _sentence_paragraphs(text: str) -> str:
+    """The text with each of its sentences as a paragraph of its own. A sentence ends where a full
+    stop, question mark or exclamation mark is followed by a space and a capital letter. After a
+    short form or a single letter ("Co.", "U.K.") the paragraph runs on: two sentences in one
+    paragraph read better than a sentence cut in two."""
+    paragraphs: list[str] = []
+    for piece in re.split(r"(?<=[.!?])\s+(?=[A-Z])", (text or "").strip()):
+        if paragraphs and _NOT_A_SENTENCE_END.search(paragraphs[-1]):
+            paragraphs[-1] += " " + piece
+        elif piece:
+            paragraphs.append(piece)
+    return "\n\n".join(paragraphs)
+
+
 def render_purchase_request(supplier: str, snapshot_date: str, items: list[dict], analysis: dict,
                             history_docs: list[dict], approval: dict | None, run_id: str) -> tuple[str, list[str]]:
-    """The purchase request draft. Returns (markdown, problems found in the approval text)."""
+    """The purchase request draft: the items table first, then the approval agent's Purpose and
+    Justification (one sentence to a paragraph). Returns (markdown, problems in the approval text)."""
     analysis = analysis if isinstance(analysis, dict) else {}
     labels = _labels(number_findings(analysis, items, supplier))
     items = with_lead_times(items, analysis, snapshot_date)
@@ -622,8 +641,6 @@ def render_purchase_request(supplier: str, snapshot_date: str, items: list[dict]
     approval = approval if isinstance(approval, dict) else {}
     (purpose, justification), cited, problems = renumber_citations(
         [str(approval.get("purpose") or ""), str(approval.get("justification") or "")], len(history_docs))
-    out += ["## Purpose", "", purpose.strip() or "(not written)", "",
-            "## Justification", "", justification.strip() or "(not written)", ""]
     changes = changes_by_item(analysis)
     out += [f"## Items Requested (snapshot {snapshot_date})", "",
             "| Item | Code | Risk | Weeks to stockout | Lead time | Quantity | Order by | Deliver by |",
@@ -635,6 +652,8 @@ def render_purchase_request(supplier: str, snapshot_date: str, items: list[dict]
                    f"{it.get('recommended_latest_delivery_date') or 'N/A'} |")
     out += [""] + _overdue_notes(req) + ([""] if _overdue_notes(req) else [])
     out += ["Unit price and total: to be confirmed with the supplier.", ""]
+    out += ["## Purpose", "", purpose.strip() or "(not written)", "",
+            "## Justification", "", _sentence_paragraphs(justification) or "(not written)", ""]
     if cited:
         out += ["## Supporting Documents", ""] + _docs_table([(n, history_docs[d - 1]) for n, d in enumerate(cited, 1)]) + [""]
     out += ["## Approval", "", "| Role | Name | Signature | Date |", "| --- | --- | --- | --- |"]
