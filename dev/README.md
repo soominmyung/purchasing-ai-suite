@@ -51,10 +51,10 @@ Through the API these are PDFs whose first lines say what each is about (`Suppli
 
 | Document | For | To read in the browser | Other formats |
 |---|---|---|---|
-| Analysis report | The buyer | [PDF](runs/2026-12-01_192225_sandori-foods-sample/analysis_report.pdf) (6 pages) | [Word](runs/2026-12-01_192225_sandori-foods-sample/analysis_report.docx) · [Markdown](runs/2026-12-01_192225_sandori-foods-sample/analysis_report.md) |
+| Analysis report | The buyer | [PDF](runs/2026-12-01_192225_sandori-foods-sample/analysis_report.pdf) (5 pages) | [Word](runs/2026-12-01_192225_sandori-foods-sample/analysis_report.docx) · [Markdown](runs/2026-12-01_192225_sandori-foods-sample/analysis_report.md) |
 | Purchase request | The approvers | [PDF](runs/2026-12-01_192225_sandori-foods-sample/purchase_request.pdf) (4 pages) | [Word](runs/2026-12-01_192225_sandori-foods-sample/purchase_request.docx) · [Markdown](runs/2026-12-01_192225_sandori-foods-sample/purchase_request.md) |
 | Supplier email draft | The supplier, after the buyer's review | [PDF](runs/2026-12-01_192225_sandori-foods-sample/email_draft.pdf) (1 page) | [Word](runs/2026-12-01_192225_sandori-foods-sample/email_draft.docx) · [Markdown](runs/2026-12-01_192225_sandori-foods-sample/email_draft.md) |
-| Quality checks | The operator | [PDF](runs/2026-12-01_192225_sandori-foods-sample/evaluation.pdf) (9 pages) | [Word](runs/2026-12-01_192225_sandori-foods-sample/evaluation.docx) · [Markdown](runs/2026-12-01_192225_sandori-foods-sample/evaluation.md) |
+| Quality checks | The operator | [PDF](runs/2026-12-01_192225_sandori-foods-sample/evaluation.pdf) (4 pages) | [Word](runs/2026-12-01_192225_sandori-foods-sample/evaluation.docx) · [Markdown](runs/2026-12-01_192225_sandori-foods-sample/evaluation.md) |
 | Run record | The operator | | [`record.json`](runs/2026-12-01_192225_sandori-foods-sample/record.json): models, efforts, the text of every prompt, outputs, checks, each node's time and tokens |
 
 The pipeline writes the Word and Markdown files; the PDFs are the Word files exported, so that they

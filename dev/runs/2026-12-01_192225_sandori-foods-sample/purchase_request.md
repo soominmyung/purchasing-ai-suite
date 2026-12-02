@@ -21,14 +21,6 @@ Requested by: *[Your name here]*
 
 Analysis reference: run 2026-12-01_192225_sandori-foods-sample
 
-## Purpose
-
-Approval is requested to purchase the listed items from Sandori Foods, including 1300 units of Sandori Pork Dumpling 1kg, 2600 units of Sandori Gochujang 1kg and 2600 units of Sandori Sesame Oil 320ml, with the Sandori Seasoned Seaweed 40g quantity subject to the confirmation below. The request covers immediate replenishment and gap-cover arrangements for the two items with overdue latest order dates, together with orders required by the revised dates for the remaining items.
-
-## Justification
-
-Sandori Foods announced a four-week lead-time extension for all products from 1 April 2025 until the end of 2025 during a packaging-line refit [1]; lead times therefore change from 18 to 22 weeks, leaving the latest order date for Sandori Pork Dumpling 1kg unchanged at 5 April 2025 and moving those for Sandori Gochujang 1kg from 19 April 2025 to 5 April 2025, Sandori Seasoned Seaweed 40g from 17 May 2025 to 19 April 2025, and Sandori Sesame Oil 320ml from 14 June 2025 to 17 May 2025. Sandori Pork Dumpling 1kg has 10 weeks to stockout and a 12-week gap, while Sandori Gochujang 1kg has 20 weeks to stockout and a two-week gap, so approval is requested for immediate main orders and, in parallel without delaying those orders, expedited shipping, partial deliveries or alternative-source supply arriving by 14 June 2025 and 23 August 2025 respectively to bridge those gaps. The proposed increase in Sandori Seasoned Seaweed 40g from 2600 to 3250 units, for ordering by 19 April 2025 and arrival by 20 September 2025, is conditional on Sales confirming that the suggested quantity excludes the new listings and that this replenishment covers the higher-demand period: two UK supermarket chains have confirmed two-year listings from the week of 22 September 2025, UK Sales forecasts weekly UK sales 25% above the current level from that week, current sales figures exclude the listings, and Sales has requested higher stock planning for arrivals from mid-September 2025 [2]. Supplier delivery commitments reflecting the refit are requested alongside the immediate orders and as a condition before later orders are placed [1], together with evidence of revised export-document checks on the same basis and shipment-paperwork checks before dispatch, following a three-week shipment hold in November 2024 caused by an export health-certificate documentation error at Felixstowe and the supplier's statement that its export paperwork checks have since been updated [3].
-
 ## Items Requested (snapshot 2025-04-05)
 
 | Item | Code | Risk | Weeks to stockout | Lead time | Quantity | Order by | Deliver by |
@@ -42,6 +34,20 @@ Sandori Foods announced a four-week lead-time extension for all products from 1 
 [[red]]*∗ Sandori Gochujang 1kg should have been ordered by 2025-03-22 (lead time 22 weeks); it is overdue.*[[/red]]
 
 Unit price and total: to be confirmed with the supplier.
+
+## Purpose
+
+Approval is requested to purchase the listed items from Sandori Foods, including 1300 units of Sandori Pork Dumpling 1kg, 2600 units of Sandori Gochujang 1kg and 2600 units of Sandori Sesame Oil 320ml, with the Sandori Seasoned Seaweed 40g quantity subject to the confirmation below. The request covers immediate replenishment and gap-cover arrangements for the two items with overdue latest order dates, together with orders required by the revised dates for the remaining items.
+
+## Justification
+
+Sandori Foods announced a four-week lead-time extension for all products from 1 April 2025 until the end of 2025 during a packaging-line refit [1]; lead times therefore change from 18 to 22 weeks, leaving the latest order date for Sandori Pork Dumpling 1kg unchanged at 5 April 2025 and moving those for Sandori Gochujang 1kg from 19 April 2025 to 5 April 2025, Sandori Seasoned Seaweed 40g from 17 May 2025 to 19 April 2025, and Sandori Sesame Oil 320ml from 14 June 2025 to 17 May 2025.
+
+Sandori Pork Dumpling 1kg has 10 weeks to stockout and a 12-week gap, while Sandori Gochujang 1kg has 20 weeks to stockout and a two-week gap, so approval is requested for immediate main orders and, in parallel without delaying those orders, expedited shipping, partial deliveries or alternative-source supply arriving by 14 June 2025 and 23 August 2025 respectively to bridge those gaps.
+
+The proposed increase in Sandori Seasoned Seaweed 40g from 2600 to 3250 units, for ordering by 19 April 2025 and arrival by 20 September 2025, is conditional on Sales confirming that the suggested quantity excludes the new listings and that this replenishment covers the higher-demand period: two UK supermarket chains have confirmed two-year listings from the week of 22 September 2025, UK Sales forecasts weekly UK sales 25% above the current level from that week, current sales figures exclude the listings, and Sales has requested higher stock planning for arrivals from mid-September 2025 [2].
+
+Supplier delivery commitments reflecting the refit are requested alongside the immediate orders and as a condition before later orders are placed [1], together with evidence of revised export-document checks on the same basis and shipment-paperwork checks before dispatch, following a three-week shipment hold in November 2024 caused by an export health-certificate documentation error at Felixstowe and the supplier's statement that its export paperwork checks have since been updated [3].
 
 ## Supporting Documents
 

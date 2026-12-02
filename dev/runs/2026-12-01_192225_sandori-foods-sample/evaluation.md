@@ -8,9 +8,9 @@
 
 ## Attempts
 
-| Attempt | Judge run | Blocking checks failed | Sent back for a rewrite |
-| --- | --- | --- | --- |
-| 1 | yes | none | no |
+| Attempt | Judge run | Blocking checks failed | Failed checks and reasons | Used for the documents |
+| --- | --- | --- | --- | --- |
+| 1 | yes | 0 | none | yes |
 
 ## Analysis Checks
 
