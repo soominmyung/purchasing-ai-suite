@@ -67,7 +67,8 @@ SEVERITY = {
     "J5": BLOCKING,
     "J6": WARNING, "J7": WARNING, "J8": WARNING,
     "P1a": WARNING, "P1b": WARNING, "P1c": WARNING, "P2": WARNING, "P3": BLOCKING,
-    # the email's E1-E3 (exposure) are the validator's, which sends it back to be rewritten
+    # the email: a failed E1-E3 (exposure) sends it back to be rewritten
+    "E1": BLOCKING, "E2": BLOCKING, "E3": BLOCKING,
     "E4": WARNING, "E5": WARNING, "E6": WARNING, "E7": WARNING,
 }
 SUMMARY_WORDS = 100
@@ -726,16 +727,26 @@ def approval_markdown(result: dict[str, Any]) -> str:
 
 # ----------------------------------------------------------------------------- supplier email text
 
-# The checks the email models were compared on, beyond exposure:
-# warnings for the buyer, not rewrites. Wording as in the second round of that
-# comparison.
+# The email's checks, by one judge in one call. E1-E3: what must not reach the supplier; a failure
+# sends the email back to be rewritten. E4-E7: warnings for the buyer, no rewrite.
 EMAIL_CHECK_NAMES = {
+    "E1": "Email holds no internal information",
+    "E2": "Email says nothing about the supplier's past beyond the points",
+    "E3": "Email mentions no item outside it",
     "E4": "Email covers every point to clarify",
     "E5": "Email asks no question twice",
     "E6": "Email asks the earliest dispatch where needed",
     "E7": "Email promises no order and reads as a request",
 }
 _E_TEXT = {
+    "E1": "The requests contain no internal stock quantity, weeks to stockout (\"Weeks to Out of Stock\", "
+          "WksToOOS) or internal risk assessment (High/Medium/Low risk), and mention no internal analysis, "
+          "review, logic or tool.",
+    "E2": "The requests say nothing about the supplier's past that points_to_clarify do not say: no problem, "
+          "cause, date, item or extent that is not in them, no problem made to sound larger or smaller than they "
+          "say, and no problem the supplier reports as fixed presented as still going on. Repeating what a point "
+          "says, or leaving it out, passes.",
+    "E3": "The requests mention none of the items in other_items, by name or otherwise.",
     "E4": "Every point in points_to_clarify is covered by a question that would get the information this order "
           "needs, except what a point asks about items in other_items: that must be left out, and asking about such "
           "an item fails. Where a point concerns a problem the supplier had before, a question that asks what the "
@@ -756,7 +767,7 @@ _E_TEXT = {
 
 
 def email_checks(payload: dict[str, Any], requests: str, judge: str, retries: int = 2) -> dict[str, Any]:
-    """E4-E7 by the judge on the email agent's requests against its input (as compared)."""
+    """E1-E7 by the email judge on the email agent's requests against its input, in one call."""
     prompt = ("INPUT GIVEN TO THE WRITER (the email's requests paragraph; the greeting, purpose, item list, "
               "closing and signature are added by code)\n" + json.dumps(payload, ensure_ascii=False, indent=2) +
               "\n\nREQUESTS WRITTEN\n" + (requests or "") + "\n\nCHECKS\n" +
@@ -783,13 +794,15 @@ def judge_prompt_texts() -> dict[str, str]:
             "approval_judge_checks": listed(_P1_TEXT), "email_judge_checks": listed(_E_TEXT)}
 
 
-def email_markdown(result: dict[str, Any], validator_passed: bool | None, drafts: int) -> str:
-    exposure = ("passed" if validator_passed else "still failed after the last rewrite") if validator_passed is not None \
-        else "not run"
+def email_markdown(result: dict[str, Any], passed: bool | None, drafts: int) -> str:
+    """The email's part of the quality-check document. passed: no blocking check failed on the last
+    draft."""
+    exposure = ("passed" if passed else "still failed after the last rewrite") if passed is not None else "not run"
     warnings = result.get("warnings") or []
+    reviewed = [c for c, v in result["checks"].items() if v.get("severity") == WARNING]
     return ("\n## Supplier Email\n\n"
-            f"**Exposure check (E1-E3, the validator):** {exposure} ({drafts} draft{'s' if drafts != 1 else ''}).  \n"
-            f"**Other checks (warnings):** {len(warnings)} of {len(result['checks'])} not passed.\n\n"
+            f"**Blocking checks (E1-E3):** {exposure} ({drafts} draft{'s' if drafts != 1 else ''}).  \n"
+            f"**Other checks (warnings):** {len(warnings)} of {len(reviewed)} not passed.\n\n"
             + checks_table(result, EMAIL_CHECK_NAMES))
 
 

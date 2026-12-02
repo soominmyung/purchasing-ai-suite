@@ -412,6 +412,9 @@ _PLAIN_AREA = {
     "P1a": "Purpose and Justification",
     "P1b": "The figures in Purpose and Justification",
     "P1c": "The wording of Purpose and Justification",
+    "E1": "Whether the email reveals anything internal",
+    "E2": "What the email says about the supplier's past",
+    "E3": "Whether the email mentions an item outside it",
     "E4": "Whether the email asks every point to clarify",
     "E5": "Whether the email repeats a question",
     "E6": "Whether the email asks the earliest dispatch date",
@@ -686,7 +689,7 @@ def email_input(snapshot_date: str, supplier: str, items: list[dict], analysis: 
 
 def email_other_items(snapshot_date: str | None, items: list[dict], analysis: dict) -> list[dict]:
     """The supplier's items that are not part of the email (as email_input's other_items), with
-    their codes, for the validator's check that none of them is named."""
+    their codes, for the email check that none of them is named."""
     items = with_lead_times(items, analysis, snapshot_date)
     req = requested_items(items)
     return [{"item_name": str(it.get("item_name") or ""), "item_code": str(it.get("item_code") or "")}
@@ -749,7 +752,7 @@ def email_parts(email_text: str) -> tuple[dict[str, str], list[str]]:
 
 
 def email_for_check(email_text: str) -> str:
-    """What the validator reads: the agent's own text, without the item lines."""
+    """What the code checks read: the agent's own text, without the item lines."""
     parts, _ = email_parts(email_text)
     return "\n\n".join(parts[k] for k in EMAIL_PARTS if parts[k])
 
@@ -758,13 +761,13 @@ def render_email(email_text: str, items: list[dict], analysis: dict, supplier: s
                  check_failure: str = "", drafts: int = 0) -> tuple[str, list[str]]:
     """The email draft, assembled in a fixed order: the draft note, the greeting, the purpose,
     the item lines, the agent's requests, the closing and the signature. Only the requests come
-    from the agent. check_failure: the validator's reason when the last draft still failed it
+    from the agent. check_failure: the reason when the last draft still failed a blocking check
     (after the last rewrite), shown in the draft note for the buyer. Returns (markdown, problems)."""
     parts, problems = email_parts(email_text)
     note = _red(EMAIL_NOTE)
     if check_failure:
         note += "  \n" + _red(f"The email check still failed after {drafts} drafts; check before sending: {check_failure}")
-    # CHECK_NOTES: the judge's E4-E7 not passed, filled in by agents.finish_node
+    # CHECK_NOTES: the warnings (E4-E7) not passed, filled in by agents.finish_node
     blocks = [note + "\n\n" + CHECK_NOTES, f"Dear {supplier} Team,", EMAIL_PURPOSE, "\n".join(email_item_lines(items, analysis)),
               parts["requests"], EMAIL_CLOSING, "\n".join(SIGNATURE)]
     return "\n\n".join(b for b in blocks if b) + "\n", problems

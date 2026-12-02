@@ -41,9 +41,7 @@ ANALYSIS_REVISION_REQUEST = load_prompt("analysis_revision_request")
 # The reports are assembled in code; one agent writes the purchase request's narrative.
 APPROVAL_AGENT_SYSTEM = load_prompt("approval_request")
 EMAIL_DRAFT_AGENT_SYSTEM = load_prompt("email_draft")
-# Email check and rewrite: {email} and {feedback} are filled in by services/agents.py.
-EMAIL_VALIDATOR_SYSTEM = load_prompt("email_validator_system")
-EMAIL_VALIDATOR_TEMPLATE = load_prompt("email_validator")
+# Email rewrite: {feedback} is filled in by services/agents.py.
 EMAIL_REVISION_SYSTEM_SUFFIX = load_prompt("email_revision_system_suffix")
 EMAIL_REVISION_REQUEST_TEMPLATE = load_prompt("email_revision_request")
 

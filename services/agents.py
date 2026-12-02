@@ -1,6 +1,6 @@
 """
 Agents and the pipeline graph: Analysis, Approval (the purchase request's
-narrative), Email Draft with its validator, and the evaluation node's judge. The analysis
+narrative), Email Draft with its check, and the evaluation node's judge. The analysis
 report, the rest of the purchase request and the email's item lines are assembled in code
 (services/documents.py).
 """
@@ -29,8 +29,6 @@ from services.prompts import (
     EMAIL_DRAFT_AGENT_SYSTEM,
     EMAIL_REVISION_REQUEST_TEMPLATE,
     EMAIL_REVISION_SYSTEM_SUFFIX,
-    EMAIL_VALIDATOR_SYSTEM,
-    EMAIL_VALIDATOR_TEMPLATE,
 )
 from services.quality_checks import (
     BLOCKING, CHECK_NAMES, SEVERITY, approval_checks, approval_markdown, code_checks, email_checks, email_markdown,
@@ -52,14 +50,13 @@ AGENT_MODELS = {
     # the prompt sets out; gpt-5.4-mini copied them in whatever the prompt said
     "email_draft": "gpt-6.1-sol",
     "email_rewrite": "gpt-6.1-sol",
-    # chosen over gpt-4o-mini: of another family
-    # than the email writer; caught every fault in 239 test emails and failed none of Sol's
-    "email_validator": "claude-haiku-5-5",
-    # The judge, one call per output, all three with the settings in config.py (judge_model,
-    # judge_effort)
+    # The judges, one call per output. The analysis and the purchase request: the settings in
+    # config.py (judge_model, judge_effort).
     "analysis_judge": settings.judge_model,
     "approval_judge": settings.judge_model,
-    "email_judge": settings.judge_model,
+    # The email: its own judge, of another family than the email writer, for the blocking checks
+    # (a failure sends the draft back to be rewritten) and the warnings alike
+    "email_judge": "claude-haiku-5-5",
 }
 # Reasoning effort per agent, set explicitly so a change of API default cannot change a run unseen
 # (left to the API, the default differs by model: medium on
@@ -70,10 +67,9 @@ AGENT_EFFORT = {
     "approval": "low",  # no issue in 25 at low as at medium, in less than half the time
     "email_draft": "low",
     "email_rewrite": "low",
-    "email_validator": "medium",
     "analysis_judge": settings.judge_effort,
     "approval_judge": settings.judge_effort,
-    "email_judge": settings.judge_effort,
+    "email_judge": "medium",
 }
 
 
@@ -326,9 +322,9 @@ class PurchasingState(TypedDict):
     approval_input: dict[str, Any]    # what the approval agent was given, for its check
     approval_check: dict[str, Any]    # checks on its text (P1-P3)
     pr_md: str
-    email_text: str                   # the email agent's text, as checked by the validator
+    email_text: str                   # the email agent's text, as checked
     email_md: str                     # the email draft with its item lines and note
-    email_check: dict[str, Any]       # the judge's checks on its requests (E4-E7, warnings)
+    email_check: dict[str, Any]       # the email judge's checks on its requests (E1-E7)
     # Problems found while assembling the documents (bad citations, missing placeholder)
     document_issues: Annotated[list[str], operator.add]
     # The run id, shown at the foot of the report and in the purchase request
@@ -398,7 +394,7 @@ def run_analysis_rewrite(input_json: dict[str, Any], docs: list[dict[str, Any]],
     """The analysis agent corrects its own output: the same input, its previous answer, and the
     checks it failed. It returns the whole analysis again: findings are cited by the questions,
     changes and actions, so correcting one part alone can leave the citations pointing at the wrong
-    finding (tried and dropped). The references carry over."""
+    finding. The references carry over."""
     user_text = json.dumps({**input_json, "history": history_for_model(docs)}, ensure_ascii=False)
     out = _analysis_call([
         SystemMessage(content=ANALYSIS_AGENT_SYSTEM),
@@ -533,11 +529,14 @@ def finish_node(state: PurchasingState):
             md += email_markdown(state["email_check"], state.get("is_valid_email"), state.get("iteration_count", 0))
         update["evaluation_md"] = md
     if state.get("email_md"):
-        update["email_md"] = documents.fill_check_notes(state["email_md"], [state.get("email_check") or {}])
+        # the note lists the warnings; a blocking check still failed is in the note already (email_doc_node)
+        warnings = {c: v for c, v in ((state.get("email_check") or {}).get("checks") or {}).items()
+                    if v.get("severity") != BLOCKING}
+        update["email_md"] = documents.fill_check_notes(state["email_md"], [{"checks": warnings}])
     return update
 
 def email_draft_node(state: PurchasingState):
-    """The email agent's text. After a failed check, rewritten with the validator's feedback
+    """The email agent's text. After a failed check, rewritten with the reasons it failed
     (AGENT_MODELS["email_rewrite"])."""
     payload = documents.email_input(state["snapshot_date"], state["supplier"], state["items"],
                                     state["analysis_output"])
@@ -556,12 +555,13 @@ def email_draft_node(state: PurchasingState):
 LEAK_KEYWORDS = ["stock level", "weeks to oos", "risk level", "internal analysis", "replenishment timeline", "wks_to_oos"]
 
 
-def check_email(email_text: str, other_refs: list[dict], points: list[str] | None = None) -> dict[str, Any]:
-    """The email validator, on the email agent's own text (the item lines, written in code, are not
-    part of it). In code: internal terms, and items outside the email named by name or code. Then
-    the model (AGENT_MODELS["email_validator"]): internal information, anything said about the
-    supplier's past that the points to clarify (points) do not say, items outside the email
-    referred to in other words. Returns passed, check, feedback."""
+def check_email(email_text: str, other_refs: list[dict], payload: dict[str, Any]) -> dict[str, Any]:
+    """The check on the email agent's own text (the item lines, written in code, are not part of
+    it). In code: internal terms, and items outside the email named by name or code. Then the
+    email judge (AGENT_MODELS["email_judge"]), one call for E1-E7 against the email agent's input
+    (payload): E1-E3 are blocking, E4-E7 warnings. Returns passed (no blocking check failed),
+    check (keywords, items or judge), feedback (the reasons of the blocking checks failed) and,
+    when the judge ran, result (its verdicts)."""
     email = documents.email_for_check(email_text)
     leaks = [k for k in LEAK_KEYWORDS if k in email.lower()]
     if leaks:
@@ -571,29 +571,23 @@ def check_email(email_text: str, other_refs: list[dict], points: list[str] | Non
         return {"passed": False, "check": "items",
                 "feedback": f"Names {', '.join(named)}, which {'is' if len(named) == 1 else 'are'} not part of this "
                             f"order; leave {'it' if len(named) == 1 else 'them'} out."}
-    others = ", ".join(r["item_name"] for r in other_refs if r.get("item_name")) or "(none)"
-    listed = "\n".join(f"- {p}" for p in points or []) or "(none)"
-    out = _llm(AGENT_MODELS["email_validator"], AGENT_EFFORT["email_validator"]).invoke([
-        SystemMessage(content=EMAIL_VALIDATOR_SYSTEM),
-        HumanMessage(content=EMAIL_VALIDATOR_TEMPLATE.replace("{email}", email).replace("{other_items}", others)
-                     .replace("{points}", listed)),
-    ])
-    # .text joins the text blocks; a Claude model that thinks returns a list of blocks as content
-    result = (out.text if hasattr(out, "text") else str(out.content)).strip()
-    # the answer may come in markdown ("**PASS**"), so the verdict is read after any leading marks
-    result = re.sub(r"^[\W_]+", "", result)
-    if result.upper().startswith("PASS"):
-        return {"passed": True, "check": "llm", "feedback": ""}
-    return {"passed": False, "check": "llm", "feedback": re.sub(r"^\W*FAIL:?\s*", "", result, flags=re.I).strip()}
+    requests = documents.email_parts(email_text)[0]["requests"]
+    result = email_checks(payload, requests, judge=judge_for("email_judge"), retries=settings.judge_retries)
+    reasons = [str(result["checks"][c].get("note") or result["checks"][c].get("detail") or "").strip()
+               for c in result["failed"]]
+    return {"passed": not result["failed"], "check": "judge", "feedback": " ".join(r for r in reasons if r),
+            "result": result}
 
 
 def validator_node(state: PurchasingState):
-    """The email validator (check_email); a fail sends the email back to be rewritten."""
+    """The email's check (check_email); a blocking failure sends the email back to be rewritten.
+    The judge's verdicts on the draft are kept: those on the last draft give the warnings in the
+    email's note and the email's part of the quality-check document."""
     refs = documents.email_other_items(state["snapshot_date"], state["items"], state["analysis_output"])
-    points = documents.email_input(state["snapshot_date"], state["supplier"], state["items"],
-                                   state["analysis_output"])["points_to_clarify"]
-    res = check_email(state["email_text"], refs, points)
+    payload = documents.email_input(state["snapshot_date"], state["supplier"], state["items"], state["analysis_output"])
+    res = check_email(state["email_text"], refs, payload)
     return {"is_valid_email": res["passed"], "correction_feedback": res["feedback"],
+            "email_check": res.get("result") or {},  # none when code stopped the draft
             "validation_log": [{"attempt": state.get("iteration_count", 0), "check": res["check"],
                                 "passed": res["passed"], "feedback": res["feedback"]}]}
 
@@ -604,9 +598,8 @@ def should_continue(state: PurchasingState):
 
 def email_doc_node(state: PurchasingState):
     """The email draft: everything but the requests is written in code (greeting, purpose, item
-    lines, closing, signature, draft note); the validator sees only the agent's requests. When the
-    last draft still failed the validator, it is kept and the draft note
-    says why."""
+    lines, closing, signature, draft note); the check sees only the agent's requests. When the
+    last draft still failed a blocking check, it is kept and the draft note says why."""
     failure = "" if state.get("is_valid_email") else (state.get("correction_feedback") or "the reason was not recorded")
     md, problems = documents.render_email(state.get("email_text") or "", state["items"], state["analysis_output"],
                                           state["supplier"], check_failure=failure,
@@ -614,13 +607,6 @@ def email_doc_node(state: PurchasingState):
     if failure:
         problems = problems + [f"the email check still failed after the last rewrite: {failure}"]
     return {"email_md": md, "document_issues": [f"email: {p}" for p in problems]}
-
-def email_check_node(state: PurchasingState):
-    """E4-E7 on the final email, by the judge, as the email models were compared: warnings shown in
-    the email's draft note, no rewrite. The validator's E1-E3 come first."""
-    payload = documents.email_input(state["snapshot_date"], state["supplier"], state["items"], state["analysis_output"])
-    requests = documents.email_parts(state.get("email_text") or "")[0]["requests"]
-    return {"email_check": email_checks(payload, requests, judge=judge_for("email_judge"), retries=settings.judge_retries)}
 
 # Build the graph.
 # The analysis is checked, and rewritten on a blocking failure (code or judge), before any
@@ -644,18 +630,16 @@ pr_flow.add_edge("approval", "approval_check")
 pr_flow.add_edge("approval_check", END)
 pr_graph = pr_flow.compile()
 
-# The supplier email: the draft, the validator (a fail sends it back to be rewritten), the
-# assembly in code and the judge's check
+# The supplier email: the draft, its check in code and by the email judge (a blocking failure
+# sends it back to be rewritten), and the assembly in code
 email_flow = StateGraph(PurchasingState)
 email_flow.add_node("email_draft", instrument("email_draft", email_draft_node))
 email_flow.add_node("validator", instrument("validator", validator_node))
 email_flow.add_node("email_doc", instrument("email_doc", email_doc_node))
-email_flow.add_node("email_check", instrument("email_check", email_check_node))
 email_flow.set_entry_point("email_draft")
 email_flow.add_edge("email_draft", "validator")
 email_flow.add_conditional_edges("validator", should_continue, {"email_draft": "email_draft", "email_doc": "email_doc"})
-email_flow.add_edge("email_doc", "email_check")
-email_flow.add_edge("email_check", END)
+email_flow.add_edge("email_doc", END)
 email_graph = email_flow.compile()
 
 PR_KEYS = ("approval", "approval_input", "pr_md", "approval_check")
