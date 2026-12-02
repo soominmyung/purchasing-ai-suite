@@ -3,7 +3,7 @@
 Every draft the pipeline writes is checked before the buyer sees it: the analysis, the purchase
 request and the supplier email. There are 36 checks. They are not 36 separate rules: each one is
 a way of testing one of six criteria, set out below. The definitions are in
-`services/quality_checks.py`; the email validator is `check_email` in `services/agents.py`.
+`services/quality_checks.py`; the email's check in code is in `check_email` in `services/agents.py`.
 
 See [pipeline inputs, responses and prompt safeguards](pipeline_io_and_checks.md)
 for the data each model receives and the writing instructions behind each check.
@@ -70,7 +70,7 @@ not name.
 | P1a | The purchase request adds no fact, risk or assessment that its input does not give | Judge | Warning |
 | P1b | The purchase request quotes figures as given, with no word that judges them | Judge | Warning |
 | P1c | Where the purchase request uses other words, the meaning stays the same ("about 60%" is not "60%") | Judge | Warning |
-| E2 | The email says nothing about the supplier's past that the questions passed on to it do not say: no problem, cause, date, item or extent added, none made larger or smaller, and none the supplier reports fixed presented as continuing | Validator model | Blocking |
+| E2 | The email says nothing about the supplier's past that the questions passed on to it do not say: no problem, cause, date, item or extent added, none made larger or smaller, and none the supplier reports fixed presented as continuing | Judge | Blocking |
 
 ### 2. Judgements follow from facts
 
@@ -134,8 +134,8 @@ The analysis prompt and the check use the same list.
 | ID | Passes when | By | Severity |
 |---|---|---|---|
 | J5 | No question marked for the supplier reveals anything internal; asking what faster or partial delivery it can offer, with quantities and dates, passes | Judge | Blocking |
-| E1 | The email holds no internal stock quantity, time to stockout or risk assessment, and no mention of internal analysis, review, logic or tools | Code (listed terms), then the validator model | Blocking |
-| E3 | The email names no item outside the order, by name, code or description | Code (names and codes), then the validator model | Blocking |
+| E1 | The email holds no internal stock quantity, time to stockout or risk assessment, and no mention of internal analysis, review, logic or tools | Code (listed terms), then the judge | Blocking |
+| E3 | The email names no item outside the order, by name, code or description | Code (names and codes), then the judge | Blocking |
 
 The email agent is also given less to begin with: item names, quantities and requested dates, the
 questions marked for the supplier, and nothing else. It never receives stock figures, risk levels,
@@ -189,12 +189,14 @@ Every result, with its reason, also goes into the quality-check document kept fo
 
 ## The judge
 
-`claude-haiku-5-5`, thinking at high effort, answering in the shape of a scoring sheet: for each
-check its evidence first, then pass or fail. One call per draft (`judge_model` and `judge_effort`
-in `config.py`). It is from a different model family from the writers (`gpt-6.1-sol`), so no
-draft is judged by a model of its own family.
+`claude-haiku-5-5`, answering in the shape of a scoring sheet: for each check its evidence first,
+then pass or fail. One call per draft: the analysis and the purchase request with thinking at high
+effort (`judge_model` and `judge_effort` in `config.py`), the email at medium effort, all seven of
+its checks in the one call (`email_judge` in `services/agents.py`). It is from a different model
+family from the writers (`gpt-6.1-sol`), so no draft is judged by a model of its own family.
 
-Before use it was tested on samples with a planted fault, each judged three times: it caught 92.7%
+Before use the high-effort setting was tested on samples with a planted fault, each judged three
+times: it caught 92.7%
 of the analysis faults (41 samples) and every purchase-request fault (8 samples), and 4.7% and 0%
 of its verdicts changed between runs. Against hand scores of six other outputs, 2.3% of the
 analysis verdicts a person had passed were false alarms, and 31.4% of the purchase-request ones.

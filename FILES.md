@@ -39,7 +39,7 @@ Every file in the repository, by folder. The overview of the system is in [`READ
 
 | File | What it is |
 |---|---|
-| `agents.py` | The LangGraph graph and the agents: analysis, purchase request, supplier email and its validator, the judge node, rewrites |
+| `agents.py` | The LangGraph graph and the agents: analysis, purchase request, supplier email and its check, the judge node, rewrites |
 | `quality_checks.py` | The checks: code checks C1–C10, the judge's checks J1a–J8, P1–P3 and E1–E7, their wording and severity |
 | `documents.py` | The documents assembled in code from the analysis: report, purchase request, email; figures after a lead-time change; each agent's input |
 | `item_grouping.py` | Stock rows grouped by supplier; risk level, gap, latest order and delivery dates, suggested quantity ([`docs/stock_figures.md`](docs/stock_figures.md)) |
@@ -67,10 +67,8 @@ Every file in the repository, by folder. The overview of the system is in [`READ
 | `analysis_revision_request.md` | The analysis rewrite: the failed checks sent back |
 | `approval_request.md` | The purchase request writer |
 | `email_draft.md` | The supplier email writer |
-| `email_revision_request.md` | The email rewrite: the validator's reason sent back |
+| `email_revision_request.md` | The email rewrite: the reasons of the failed check sent back |
 | `email_revision_system_suffix.md` | Added to the email writer's system prompt on a rewrite |
-| `email_validator_system.md` | The email validator (system prompt) |
-| `email_validator.md` | The email validator: what an email must not contain |
 
 ## `docs/`
 
@@ -104,7 +102,7 @@ logs go to temporary folders.
 | `conftest.py` | Shared set-up: the worked example and its recorded analysis, an empty history store, a stand-in for the judge, a small PDF writer |
 | `test_stock_figures.py` | Risk level at each boundary, the gap, order and delivery dates, suggested quantity, rows left out, the snapshot date, and every figure again after a proposed lead-time and quantity change |
 | `test_code_checks.py` | The recorded analysis passes C1 to C10; a fault planted for each check is caught by it; the evaluation step runs the code checks once and skips the judge when one fails |
-| `test_email_checks.py` | The check on the supplier email: what code catches on its own, what the validator model is shown (the email, the points it was asked to cover, the items left out), and how its answer is read |
+| `test_email_checks.py` | The check on the supplier email: what code catches on its own, what the email judge is shown (the requests, the points they were to cover, the items left out), and which of its verdicts send the email back |
 | `test_history_retrieval.py` | The header and the date forms, which documents an analysis is given (supplier, period, five per scope), and the note about documents filed under a similar supplier name |
 | `test_history_sync.py` | The shared-folder sync and its yearly log: what is added, replaced, removed, failed or not read, and the warnings repeated until corrected |
 | `test_pipeline_api.py` | A run from CSV to the documents returned, in each mode; what is refused; file names; downloads confined to the output folders; the API key; the run date |

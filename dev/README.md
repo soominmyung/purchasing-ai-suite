@@ -86,8 +86,8 @@ red text.
 - Analysis: all 16 blocking checks passed on the first answer, with no warning, so there was no
   rewrite.
 - Purchase request: its blocking check passed, with no warning.
-- Supplier email: the first draft passed the validator (internal data, what is said about the
-  supplier's past, items outside the order), and none of its four review checks failed.
+- Supplier email: the first draft passed its three blocking checks (internal data, what is said
+  about the supplier's past, items outside the order), and none of its four review checks failed.
 - 83.8 seconds in all: 35.3 s for the analysis, 25.0 s for its checks, then the purchase request
   and the email written and checked side by side.
 

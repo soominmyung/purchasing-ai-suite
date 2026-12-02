@@ -77,14 +77,14 @@ the checks' verdicts: [`dev/README.md`](dev/README.md).
    If it still fails, the attempt with the fewest blocking failures is used and re-checked.
 6. **Documents.** The analysis report is assembled in code. If anything needs ordering, two
    branches then run side by side, each a graph of its own so that neither waits for the other: the
-   purchase request (`gpt-6.1-sol`) and its check, and the supplier email (`gpt-6.1-sol`) with its
-   validation and check. The email is built from the analysis and code's figures, not from the
+   purchase request (`gpt-6.1-sol`) and its check, and the supplier email (`gpt-6.1-sol`) and its
+   check. The email is built from the analysis and code's figures, not from the
    purchase request. Each agent gets only what it needs: the email input leaves out the stock and
    risk fields and the questions marked internal.
 7. **Document checks.** The purchase request is checked for added or altered facts; the email is
-   checked for anything internal, for anything said about the supplier's past that the analysis's
-   questions do not say, and for items outside the order (code and Haiku, rewritten up to twice),
-   and then for coverage and tone (judge, warnings).
+   checked in code and then by its judge in one call: for anything internal, for anything said
+   about the supplier's past that the analysis's questions do not say, and for items outside the
+   order (blocking, rewritten up to twice), and for coverage and tone (warnings).
 8. **Output.** Word drafts for the buyer, each with a note at the top listing what is unresolved.
    The quality-check document and the run record stay on the server for the operator.
 
@@ -126,8 +126,8 @@ like this supplier's. The design in full: [`docs/history_retrieval.md`](docs/his
 |---|---|---|---|
 | Analysis | C1–C10 (format, items, figures, citations, recalculated dates) and J1a–J8 (history stated, not distorted, applied to the right supplier and item; changes justified and sized; supplier questions free of internal data) | Code, LLM judge | Blocking: rewrite (up to 2). Warnings: note in the draft |
 | Purchase request | P1a–c (nothing added, figures as given, meaning kept), P2 (length), P3 (citations) | LLM judge, code | Note in the draft |
-| Supplier email | E1–E3 (no internal data; nothing said about the supplier's past beyond what the questions passed on say; no item outside the order) | Code, Haiku | Rewrite (up to 2), then note |
-| | E4–E7 (every point asked, no repeat, earliest dispatch asked, tone of a request, without blame) | LLM judge | Note in the draft |
+| Supplier email | E1–E3 (no internal data; nothing said about the supplier's past beyond what the questions passed on say; no item outside the order) | Code, LLM judge | Rewrite (up to 2), then note |
+| | E4–E7 (every point asked, no repeat, earliest dispatch asked, tone of a request, without blame) | LLM judge, in the same call | Note in the draft |
 
 Definitions: [`docs/eval_rubric.md`](docs/eval_rubric.md) · Model I/O examples and safeguards (Korean): [`docs/pipeline_io_and_checks.md`](docs/pipeline_io_and_checks.md).
 
@@ -156,7 +156,7 @@ time and cost.
 | Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | 51 samples (49 with a fault), each judged 3 times; 89 hand-scored verdicts on 6 other outputs | The only setting inside both limits set before the runs (faults caught at least 90%, verdicts changing between runs at most 5%) on both documents: 92.7% and 4.7% on the analysis, 100% and 0% on the purchase request |
 | Purchase request | `gpt-6.1-sol`, low effort | `gpt-4o`, `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | `gpt-4o` and `gpt-5.4-mini` ruled out: 22 and 18 of 25 outputs with an issue, against 7 and 2 for `gpt-6.1-sol` in the same round. In the final round low and medium effort had 1 and 0; with the quality level on reading, low was chosen as faster and cheaper |
 | Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | Compared on keeping to the prompt: its rules on wording for the supplier, and no internal information. No setting exposed internal information. `gpt-5.4-mini` ruled out: 6–7 of 25 emails broke a wording rule, against 0. `gpt-6-luna` had 0–3; only `gpt-6.1-sol` kept to the prompt in all 25 |
-| Email validator | `claude-haiku-5-5`, medium effort | `gpt-4o-mini`, Haiku low and high | 13 real and 64 planted faults; 162 clean emails | Clean emails failed: 8 of 162 (4.9%), against 55 (34%) for `gpt-4o-mini`; all 13 real faults caught |
+| Email judge | `claude-haiku-5-5`, medium effort | `gpt-4o-mini`, Haiku low and high | 13 real and 64 planted faults; 162 clean emails | Clean emails failed: 8 of 162 (4.9%), against 55 (34%) for `gpt-4o-mini`; all 13 real faults caught |
 
 ---
 
@@ -205,7 +205,7 @@ fixes the order of retrieval and calculation, so no history is skipped.
 
 ## Running it
 
-**Requirements:** Python 3.11, an OpenAI key, an Anthropic key (judge and email validator).
+**Requirements:** Python 3.11, an OpenAI key, an Anthropic key (the judges).
 
 ```bash
 git clone https://github.com/soominmyung/purchasing-ai-suite.git
