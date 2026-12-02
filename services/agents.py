@@ -349,10 +349,12 @@ class PurchasingState(TypedDict):
     # History documents the Analysis Agent was given, passed to the evaluation node
     history_docs: list[dict]
     # The analysis rewrite loop: every attempt (output, checks, the feedback sent), the feedback
-    # waiting for the next rewrite, and how many rewrites have been made
+    # waiting for the next rewrite, how many rewrites have been made, and how many of those a
+    # failed code check asked for (the judge's checks asked for the rest)
     analysis_attempts: Annotated[list[dict], operator.add]
     analysis_feedback: str
     analysis_rewrites_done: int
+    analysis_code_rewrites: int
     analysis_used_attempt: int          # set when an earlier attempt is used for the documents
 
 # The state keys with a reducer above: a node's update adds to them instead of replacing them
@@ -381,7 +383,7 @@ def analysis_node(state: PurchasingState):
     notes = ([] if state.get("history_override") is not None
              else history_notes(state["supplier"], state["snapshot_date"]))
     return {"analysis_output": out, "history_docs": history_docs, "analysis_rewrites_done": 0,
-            "history_notes": notes}
+            "analysis_code_rewrites": 0, "history_notes": notes}
 
 
 def _blocking_failures(checks: dict[str, dict[str, Any]]) -> list[str]:
@@ -411,30 +413,39 @@ def run_analysis_rewrite(input_json: dict[str, Any], docs: list[dict[str, Any]],
 
 
 def evaluation_node(state: PurchasingState):
-    """Checks the analysis; a blocking failure sends it back for a rewrite (up to
-    analysis_rewrites). Code checks come first: if one fails and a rewrite is still possible, the
-    judge is not called, as the analysis will change. Otherwise the judge's checks run too, and a
-    blocking one that fails also sends the analysis back."""
+    """Checks the analysis; a blocking failure sends it back for a rewrite. The code checks and
+    the judge's checks each have rewrites of their own (analysis_rewrites for each), so that
+    rewrites spent on a code check leave what the judge finds its chance to be corrected.
+
+    Code checks come first: if one fails and a rewrite for the code checks is left, the judge is
+    not called, as the analysis will change. Otherwise the judge's checks run too; a blocking one
+    that fails sends the analysis back while a rewrite for the judge's checks is left, with every
+    blocking failure of the attempt, a code check's included."""
     analysis, items = state["analysis_output"], state["items"]
     docs, snapshot = state.get("history_docs") or [], state["snapshot_date"]
     started = time.perf_counter()
-    rewrite_left = state.get("analysis_rewrites_done", 0) < settings.analysis_rewrites
+    done, code_done = state.get("analysis_rewrites_done", 0), state.get("analysis_code_rewrites", 0)
     code = code_checks(items, analysis, docs, snapshot)
     code_failed = _blocking_failures(code)
-    if code_failed and rewrite_left:
-        checks, failed, judged = code, code_failed, False
-        result = None
+    result, sent_back_by = None, None  # the checks that ask for the rewrite: "code" or "judge"
+    if code_failed and code_done < settings.analysis_rewrites:
+        checks, failed, judged, sent_back_by = code, code_failed, False, "code"
     else:
         report, result = run_evaluation_agent(state["supplier"], items, analysis, history_docs=docs,
                                               snapshot_date=snapshot, code=code)
         checks, failed, judged = result["checks"], _blocking_failures(result["checks"]), True
+        judge_failed = _blocking_failures({k: v for k, v in checks.items() if k not in code})
+        if judge_failed and done - code_done < settings.analysis_rewrites:
+            sent_back_by = "judge"
     feedback = (ANALYSIS_REVISION_REQUEST.replace("{failures}", "\n".join(f"- {line}" for line in failed))
-                if failed and rewrite_left else "")
-    attempt = {"attempt": state.get("analysis_rewrites_done", 0) + 1, "output": copy.deepcopy(analysis),
+                if sent_back_by else "")
+    attempt = {"attempt": done + 1, "output": copy.deepcopy(analysis),
                "blocking_failed": len(failed),
-               "checks": checks, "judged": judged, "feedback": feedback or None,
+               "checks": checks, "judged": judged, "feedback": feedback or None, "sent_back_by": sent_back_by,
                "seconds": round(time.perf_counter() - started, 2)}
     update = {"analysis_attempts": [attempt], "analysis_feedback": feedback}
+    if sent_back_by == "code":
+        update["analysis_code_rewrites"] = code_done + 1
     if result is not None:
         update.update({"evaluation_md": report, "evaluation_result": result})
     if not feedback and failed:

@@ -14,7 +14,7 @@ and by an LLM judge before the buyer sees it.
 |---|---|
 | Code and LLM roles | Code: risk, order dates and quantities, history retrieval, document assembly. LLM: reading the history, judgements, wording |
 | History retrieval | Metadata-based RAG: documents found by their supplier, item and date headers, given to the model whole; no embeddings or similarity search; a document left out is reported, not silently missed (see [History retrieval](#history-retrieval-metadata-based-rag)) |
-| Quality checks | 36 checks across the three documents (code and LLM judge); a blocking failure in the analysis, or internal data in the email, is sent back with the reasons for up to two rewrites, and review-only failures are noted in the draft |
+| Quality checks | 36 checks across the three documents (code and LLM judge); a blocking failure in the analysis, or internal data in the email, is sent back with the reasons to be rewritten (the analysis up to twice for the code checks and twice for the judge's, the email up to twice), and review-only failures are noted in the draft |
 | Model choice | Every agent's model and effort chosen on the same inputs, scored by the checks and with every output reviewed manually (see [Model choice](#model-choice)) |
 | Time and cost | About 95 s and $0.05 for one supplier (five items), all checks included: 84–106 s in 13 runs with no rewrite; one analysis rewrite takes it to about 155 s and $0.09 |
 
@@ -72,8 +72,9 @@ the checks' verdicts: [`dev/README.md`](dev/README.md).
    proposes lead-time or quantity changes, questions for the supplier and actions, each citing the
    facts it rests on. Code recalculates every figure after a proposed change.
 5. **Checks.** Code checks first; then the judge (`claude-haiku-5-5`). A blocking failure sends the
-   analysis back with the reasons, up to two rewrites; if it still fails, the attempt with the
-   fewest blocking failures is used and re-checked.
+   analysis back with the reasons: up to two rewrites for the code checks and two for the judge's,
+   so that rewrites spent on a code check leave what the judge finds its chance to be corrected.
+   If it still fails, the attempt with the fewest blocking failures is used and re-checked.
 6. **Documents.** The analysis report is assembled in code. If anything needs ordering, two
    branches then run side by side, each a graph of its own so that neither waits for the other: the
    purchase request (`gpt-6.1-sol`) and its check, and the supplier email (`gpt-6.1-sol`) with its

@@ -849,7 +849,8 @@ def evaluation_markdown(supplier: str, result: dict[str, Any], judge: str = "", 
                         snapshot_date: str = "", attempts: list[dict] | None = None,
                         used_attempt: int | None = None) -> str:
     """The quality-check document: a checklist with the reason for each result, the run it belongs
-    to, and how the analysis got there (each attempt, what failed, whether it was sent back).
+    to, and how the analysis got there (each attempt, how many blocking checks it failed and
+    which, and the attempt the documents are built from).
     judge: the analysis judge as the document names it (services/agents.judge_label)."""
     head = ["# Analysis Quality Check", "", f"**Supplier:** {supplier}  "]
     if run_id:
@@ -859,17 +860,23 @@ def evaluation_markdown(supplier: str, result: dict[str, Any], judge: str = "", 
     head += [f"**Result:** {verdict_sentence(result)}  ",
              "**Checked by:** code" + (f", and {judge} for the judgement checks" if judge else ""), ""]
     if attempts:
-        head += ["## Attempts", "", "| Attempt | Judge run | Blocking checks failed | Sent back for a rewrite |",
-                 "| --- | --- | --- | --- |"]
+        # The documents are built from the last attempt, unless the rewrites were used up and an
+        # earlier attempt failed fewer blocking checks (used_attempt).
+        used = used_attempt or attempts[-1]["attempt"]
+        head += ["## Attempts", "",
+                 "| Attempt | Judge run | Blocking checks failed | Failed checks and reasons | Used for the documents |",
+                 "| --- | --- | --- | --- | --- |"]
         for a in attempts:
             failed = [f"{k} ({CHECK_NAMES.get(k, k)}): {str(v.get('detail') or '')}" for k, v in a["checks"].items()
                       if SEVERITY.get(k) == BLOCKING and v.get("pass") is False]
             cell = "; ".join(failed).replace("|", "/").replace("\n", " ") or "none"
             judged = "yes" if a.get("judged") else "no (a code check failed first)"
-            head.append(f"| {a['attempt']} | {judged} | {cell} | {'yes' if a.get('feedback') else 'no'} |")
+            count = a.get("blocking_failed", len(failed))  # as recorded: the number the attempts are compared on
+            head.append(f"| {a['attempt']} | {judged} | {count} | {cell} | "
+                        f"{'yes' if a['attempt'] == used else 'no'} |")
         head.append("")
-        if used_attempt:
-            head += [f"The rewrites were used up; the documents are built from attempt {used_attempt}, the one "
+        if used_attempt or (len(attempts) > 1 and count):  # the last attempt still failed: no rewrite was left
+            head += [f"The rewrites were used up; the documents are built from attempt {used}, the one "
                      "with the fewest blocking failures.", ""]
     head += ["## Analysis Checks", ""]
     return "\n".join(head) + "\n" + checks_table(result, CHECK_NAMES)

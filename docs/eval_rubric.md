@@ -171,7 +171,7 @@ counts as not passed.
 
 | Draft | Blocking failure | Warning |
 |---|---|---|
-| Analysis | Sent back to the analysis agent with the reasons, up to two rewrites; if it still fails, the attempt with the fewest blocking failures is used and checked again | Shown in the note at the top of the report and the purchase request |
+| Analysis | Sent back to the analysis agent with the reasons, up to two rewrites for the code checks and two for the judge's checks; if it still fails, the attempt with the fewest blocking failures is used and checked again | Shown in the note at the top of the report and the purchase request |
 | Purchase request | Shown in the note at the top of the draft (no rewrite) | Same |
 | Supplier email | Sent back with the reason, up to two rewrites; a reason left after the last one is shown in the email's note | Shown in the email's note |
 

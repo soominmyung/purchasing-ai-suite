@@ -18,7 +18,7 @@
 
 CSV에서 `ItemCode`는 품목의 식별자, `ItemName`은 품목명, `SupplierName`은 공급처명입니다. `SnapshotDate`와 `AvailableStock`, `WksToOOS`를 바탕으로 기본 조달 기간 18주 기준의 위험도, 재고 공백, 권장 수량, 최종 발주일과 요청 납기를 계산합니다. 분석 입력에는 이 전처리를 마친 **한 공급처의 품목 목록**이 들어갑니다. 코드가 이 공급처와 품목들의 이력을 조회하고, 선택한 문서 원문을 같은 JSON에 담습니다. [CSV 전처리](../utils/csv_utils.py#L143) · [품목 묶음과 수치 계산](../services/item_grouping.py#L372) · [분석 입력 조립](../services/agents.py#L249)
 
-분석 후 조달 기간을 반영한 위험도가 Critical, High 또는 Medium인 품목이 발주 대상입니다. 대상이 있으면 두 작성 모델은 각각 선택된 분석 결과와 코드가 준비한 데이터를 사용합니다. Word 분석보고서의 품목표, 발주요청서의 품목표·출처·결재란, 이메일의 인사·목적·품목 목록·맺음말·서명은 코드가 조립합니다. [발주 대상 선택](../services/documents.py#L85) · [문서 생성 그래프](../services/agents.py#L664)
+분석 후 조달 기간을 반영한 위험도가 Critical, High 또는 Medium인 품목이 발주 대상입니다. 대상이 있으면 두 작성 모델은 각각 선택된 분석 결과와 코드가 준비한 데이터를 사용합니다. Word 분석보고서의 품목표, 발주요청서의 품목표·출처·결재란, 이메일의 인사·목적·품목 목록·맺음말·서명은 코드가 조립합니다. [발주 대상 선택](../services/documents.py#L85) · [문서 생성 그래프](../services/agents.py#L675)
 
 ## 각 모델 호출의 입력과 응답
 
@@ -29,14 +29,14 @@ CSV에서 `ItemCode`는 품목의 식별자, `ItemName`은 품목명, `SupplierN
 | 구매 분석 | `system`에 분석 프롬프트, `user`에 `snapshot_date`·`supplier`·`items`·`history`를 담은 JSON 1개 | 분석 JSON을 파싱해 품목 코드, 근거 번호, 변경 제안, 질문, 조치, 요약을 읽고 검사를 실행 |
 | 분석 재작성 | 기존 분석 `system` 지시와 원래 `user` 입력 JSON, `assistant` 메시지로 직전 분석 JSON, 새 `user` 메시지로 실패 항목과 사유 | 같은 구조의 전체 분석 JSON을 다시 받음. 파싱할 수 없는 재작성 응답의 경우 직전 분석을 유지 |
 | 분석 Judge | `system`에 공통 판정 지시, `user`에 `INPUTS`·`AI OUTPUT`·`CHECKS`로 구획한 텍스트 | 적용 검사 ID별 근거·참/거짓·실패 메모를 담은 JSON을 읽어 코드 검사 결과와 합침 |
-| 발주요청서 작성 | `system`에 발주요청서 프롬프트, `user`에 공급처, 주문 품목과 수치, 인용 가능한 확인 사실, 변경·조치를 담은 JSON | `purpose`와 `justification`을 담은 JSON을 파싱해 Word의 두 문단에 사용 |
+| 발주요청서 작성 | `system`에 발주요청서 프롬프트, `user`에 공급처, 주문 품목과 수치, 인용 가능한 확인 사실, 변경·조치를 담은 JSON | `purpose`와 `justification`을 담은 JSON을 파싱해 Word의 Purpose와 Justification 항목에 사용 |
 | 발주요청서 Judge | 공통 판정 지시와 `INPUT GIVEN TO THE WRITER`·`TEXT WRITTEN`·`CHECKS`로 구획한 텍스트 | P1a–c 판정 JSON을 받아 P2·P3 코드 결과와 합침 |
 | 이메일 작성 | `system`에 이메일 프롬프트, `user`에 공급처, 주문 품목·수량·납기와 확인할 사항 등을 담은 JSON | `requests` 문단을 담은 JSON의 응답 텍스트를 보관하고, 검사와 문서 조립 시 `requests`를 읽음 |
 | 이메일 재작성 | 이메일 프롬프트에 내부 정보 보호 지시를 추가. `user`에 작성 때와 같은 JSON 뒤에 노출 검사 실패 사유와 재작성 요청을 붙인 한 메시지 | 새 `requests` JSON을 받아 노출 검사를 다시 실행 |
 | 이메일 노출 검사 | 코드가 먼저 내부 용어 및 주문 외 품목을 검사. 여기서 통과하면 문의 문장, 전달받은 확인 사항 목록, 주문 외 품목명 목록, 검사 지시를 한 텍스트 메시지로 보냄 | `PASS` 또는 `FAIL: <사유>` 텍스트를 받아 한 초안에 대한 통과 여부와 재작성 사유를 생성 |
 | 이메일 품질 Judge | 공통 판정 지시와 `INPUT GIVEN TO THE WRITER`·`REQUESTS WRITTEN`·`CHECKS`로 구획한 텍스트 | E4–E7 판정 JSON을 받아 마지막 문의 문단의 검토 메모에 사용 |
 
-작성·재작성 호출에서는 입력을 조립하는 코드, 프롬프트에 명시된 요구, 응답을 처리하는 코드가 각각 관여합니다. 다음 절에서 이 세 위치를 실제 필드 이름으로 연결합니다. [분석 재작성](../services/agents.py#L394) · [이메일 작성·검사](../services/agents.py#L528) · [판정 프롬프트](../services/quality_checks.py#L462)
+작성·재작성 호출에서는 입력을 조립하는 코드, 프롬프트에 명시된 요구, 응답을 처리하는 코드가 각각 관여합니다. 다음 절에서 이 세 위치를 실제 필드 이름으로 연결합니다. [분석 재작성](../services/agents.py#L396) · [이메일 작성·검사](../services/agents.py#L539) · [판정 프롬프트](../services/quality_checks.py#L462)
 
 ### 구매 분석의 입력
 
@@ -148,7 +148,7 @@ Sandori Foods 실행의 **AI 분석 응답 → 첫 번째 확인 질문**에 아
 }
 ```
 
-응답 JSON의 `purpose`는 구매 목적을 1~2문장으로, `justification`은 사유를 2~4문장으로 담습니다. 모델은 근거가 된 문서 번호를 `[1]`처럼 표기합니다. 코드는 이 두 문단에서 인용 번호를 읽고 유효한 번호를 첫 등장 순서대로 매깁니다. Judge에는 작성 모델에 준 JSON과 두 문단을 함께 보내 사실·수치·의미가 어떻게 옮겨졌는지 확인합니다. [발주요청서 작성 프롬프트](../prompts/approval_request.md) · [인용 번호 처리](../services/documents.py#L575) · [발주요청서 Judge](../services/quality_checks.py#L701)
+응답 JSON의 `purpose`는 구매 목적을 1~2문장으로, `justification`은 사유를 2~4문장으로 담습니다. 모델은 근거가 된 문서 번호를 `[1]`처럼 표기합니다. 코드는 이 두 문단에서 인용 번호를 읽고 유효한 번호를 첫 등장 순서대로 매깁니다. Word 문서에는 `justification`을 한 문장에 한 문단씩 나눠 넣어, 사유마다 문단이 하나씩 되게 합니다. Judge에는 작성 모델에 준 JSON과 두 문단을 함께 보내 사실·수치·의미가 어떻게 옮겨졌는지 확인합니다. [발주요청서 작성 프롬프트](../prompts/approval_request.md) · [인용 번호 처리](../services/documents.py#L575) · [발주요청서 Judge](../services/quality_checks.py#L701)
 
 Sandori Foods 응답의 두 필드에서 첫 문장과 첫 인용까지 발췌하면 다음과 같습니다.
 
@@ -161,7 +161,7 @@ Sandori Foods 응답의 두 필드에서 첫 문장과 첫 인용까지 발췌�
 
 ### 이메일의 입력과 응답
 
-이메일 작성 코드는 분석 JSON에서 `ask: "supplier"`로 표시된 질문 문장만 `points_to_clarify`로 옮깁니다. 주문 품목 정보는 이름·수량·요청 납기로 구성합니다. 재계산 후 Critical인 발주 대상 품목명은 `ask_earliest_dispatch`에, 같은 공급처에서 주문 대상 밖의 품목명은 `other_items`에 넣습니다. 재고량·재고 위험도·내부 질문을 담는 필드는 작성 입력에서 제외됩니다. 공급처용으로 표시된 질문 문장 안에 내부 표현이 들어갈 수 있고 과거 문제를 다루는 질문도 있어, 작성 지시와 노출 검사를 함께 적용합니다. [이메일 입력 조립](../services/documents.py#L647)
+이메일 작성 코드는 분석 JSON에서 `ask: "supplier"`로 표시된 질문 문장만 `points_to_clarify`로 옮깁니다. 주문 품목 정보는 이름·수량·요청 납기로 구성합니다. 재계산 후 Critical인 발주 대상 품목명은 `ask_earliest_dispatch`에, 같은 공급처에서 주문 대상 밖의 품목명은 `other_items`에 넣습니다. 재고량·재고 위험도·내부 질문을 담는 필드는 작성 입력에서 제외됩니다. 공급처용으로 표시된 질문 문장 안에 내부 표현이 들어갈 수 있고 과거 문제를 다루는 질문도 있어, 작성 지시와 노출 검사를 함께 적용합니다. [이메일 입력 조립](../services/documents.py#L666)
 
 ```json
 {
@@ -181,7 +181,7 @@ Sandori Foods 응답의 두 필드에서 첫 문장과 첫 인용까지 발췌�
 }
 ```
 
-작성 프롬프트는 문의 문단만 `{"requests": "…"}`로 답하라고 지시합니다. 코드가 JSON에서 `requests`를 꺼냅니다. JSON 파싱에 실패하면 응답 원문을 문의 문장으로 보관하고 형식 문제를 기록합니다. 노출 검사기와 품질 Judge의 검사 대상도 이 문의 문장입니다. [이메일 작성 프롬프트](../prompts/email_draft.md) · [문의 문장 추출](../services/documents.py#L717)
+작성 프롬프트는 문의 문단만 `{"requests": "…"}`로 답하라고 지시합니다. 코드가 JSON에서 `requests`를 꺼냅니다. JSON 파싱에 실패하면 응답 원문을 문의 문장으로 보관하고 형식 문제를 기록합니다. 노출 검사기와 품질 Judge의 검사 대상도 이 문의 문장입니다. [이메일 작성 프롬프트](../prompts/email_draft.md) · [문의 문장 추출](../services/documents.py#L736)
 
 노출 검사에서 실패하면 그 사유를 작성 입력에 붙여 다시 쓰게 합니다. Sandori Foods 실행에서는 첫 초안이 노출 검사를 통과했습니다. 응답은 분석의 질문에 적힌 범위에서 11월의 서류 보류를 가리키면서, 이번 주문에 적용되는 수출 서류 확인을 묻습니다. [실행 기록의 `email_validation`과 `outputs.email_text`](../dev/runs/2026-12-01_192225_sandori-foods-sample/record.json)
 
@@ -209,7 +209,7 @@ Sandori Foods 응답의 두 필드에서 첫 문장과 첫 인용까지 발췌�
 
 API에 보내는 스키마에서 검사 ID마다 `evidence`는 문자열이고 `pass`는 참·거짓입니다. 실패 메모 `note`는 문자열로 받을 수 있으며, 정리한 결과에는 실패 판정의 메모만 남깁니다. 검사 ID별 응답에서 판정이 누락되거나 코드가 끝까지 판정을 읽지 못하면 `pass: null`로 기록합니다. 최종 판정에서는 차단 항목이 `true`를 반환해야 통과입니다. [JSON 스키마](../services/quality_checks.py#L559) · [응답 읽기와 재시도](../services/quality_checks.py#L638) · [종합 판정](../services/quality_checks.py#L819)
 
-이메일 **노출 검사기**에는 작성한 문의 문장, 전달받은 확인 사항 목록, 주문 외 품목명을 입력합니다. 내부 정보, 확인 사항에 없는 공급처의 과거에 관한 서술, 주문 외 품목 언급을 검사해 초안 한 건에 대해 `PASS` 또는 `FAIL: <사유>` 텍스트를 받습니다. 코드에서 특정 용어나 품목명을 먼저 찾은 경우, 그 사유가 바로 재작성에 들어갑니다. [노출 검사 프롬프트](../prompts/email_validator.md) · [검사 순서와 응답 해석](../services/agents.py#L545)
+이메일 **노출 검사기**에는 작성한 문의 문장, 전달받은 확인 사항 목록, 주문 외 품목명을 입력합니다. 내부 정보, 확인 사항에 없는 공급처의 과거에 관한 서술, 주문 외 품목 언급을 검사해 초안 한 건에 대해 `PASS` 또는 `FAIL: <사유>` 텍스트를 받습니다. 코드에서 특정 용어나 품목명을 먼저 찾은 경우, 그 사유가 바로 재작성에 들어갑니다. [노출 검사 프롬프트](../prompts/email_validator.md) · [검사 순서와 응답 해석](../services/agents.py#L556)
 
 ## 검사 항목별 작성 지시와 확인 방법
 
@@ -277,15 +277,15 @@ API에 보내는 스키마에서 검사 ID마다 `evidence`는 문자열이고 `
 | E6 · 조기 출하 문의 | 조기 출하를 물을 품목을 `ask_earliest_dispatch`에 따로 제공. 품목마다 가장 빠른 출하일을 묻되 그 품목의 조기 출하나 납품을 이미 묻는 질문이 있으면 활용하도록 지시 | Judge가 목록의 품목마다 가장 빠른 출하일이나 표준 기간보다 빠른 납품을 묻는 요청이 있는지 확인 |
 | E7 · 이메일 문체와 확약 | 품목 목록은 코드가 상단에 배치. 문의 문단은 이미 표시된 품목을 가리키고 문장으로 정중히 요청하며 발주를 약속하지 않도록 지시. 과거 문제를 탓하거나 발주의 조건으로 삼지 않도록 지시 | Judge가 품목 목록 반복, 발주 확약, 내부 메모나 질문 나열처럼 읽히는지 확인. 과거 문제를 언급한 경우 탓하는 표현, 해명 요구, 발주에 조건을 거는 표현이 있는지 확인 |
 
-근거. [이메일 작성 프롬프트](../prompts/email_draft.md) · [노출 검사 E1–E3](../services/agents.py#L545) · [이메일 품질 Judge E4–E7](../services/quality_checks.py#L738)
+근거. [이메일 작성 프롬프트](../prompts/email_draft.md) · [노출 검사 E1–E3](../services/agents.py#L556) · [이메일 품질 Judge E4–E7](../services/quality_checks.py#L738)
 
 ## 실패 사유가 다음 단계로 가는 위치
 
 | 결과 | 다음 동작 |
 |---|---|
-| 분석의 차단 항목 실패 | 실패 항목과 사유를 보내 전체 분석을 재작성합니다. 기본 최대 2회입니다. 코드 차단 검사에 실패하고 재작성 기회가 있으면 곧바로 재작성합니다. 기회를 모두 사용하면 차단 실패가 가장 적은 응답을 사용하고, 이전 응답을 채택한 경우 다시 검사합니다. |
+| 분석의 차단 항목 실패 | 실패 항목과 사유를 보내 전체 분석을 재작성합니다. 재작성 횟수는 코드 검사와 Judge 검사가 따로 가지며, 기본값은 각각 최대 2회입니다. 코드 차단 검사에 실패하고 코드 검사 몫의 재작성이 남아 있으면 Judge를 부르지 않고 곧바로 재작성합니다. Judge 차단 검사에 실패하고 Judge 검사 몫의 재작성이 남아 있으면 그 시도의 차단 실패를 모두 보내 재작성합니다. 코드 검사 실패로 재작성을 써도 Judge가 찾은 문제를 고칠 기회는 남습니다. 기회를 모두 사용하면 차단 실패가 가장 적은 응답을 사용하고, 이전 응답을 채택한 경우 다시 검사합니다. |
 | 분석의 검토 항목 또는 발주요청서 검사 실패 | 남은 문제를 Word 검토 메모와 품질 평가보고서에 표시합니다. |
 | 이메일 노출 검사 실패 | 사유를 작성 입력에 붙여 문의 문장을 재작성합니다. 최대 2회 재작성하며, 이후에도 실패하면 마지막 초안에 해당 사유를 표시합니다. |
 | 이메일 품질 Judge의 검토 항목 | 마지막 문의 문장의 문제를 초안 상단 메모에 표시합니다. |
 
-프로덕션 실행 기록에는 원본 CSV, 공급처별 품목 데이터와 사용한 이력, 모델 설정, 프롬프트 해시, 분석·문서 출력과 검사 결과가 남습니다. 개발 사례의 실행 기록에는 고정 프롬프트 원문도 있습니다. 각 예시의 결과를 확인할 때 구매 분석은 `outputs.analysis`, 문서 작성 결과는 `outputs.approval` 및 `outputs.email_text`, 검사는 `evaluation`·`approval_check`·`email_validation`·`email_check`를 보면 됩니다. [분석 재작성 제어](../services/agents.py#L413) · [최종 검토 메모](../services/agents.py#L501) · [실행 기록 필드](../services/run_record.py#L103) · [개발 사례 안내](../dev/README.md)
+프로덕션 실행 기록에는 원본 CSV, 공급처별 품목 데이터와 사용한 이력, 모델 설정, 프롬프트 해시, 분석·문서 출력과 검사 결과가 남습니다. 개발 사례의 실행 기록에는 고정 프롬프트 원문도 있습니다. 각 예시의 결과를 확인할 때 구매 분석은 `outputs.analysis`, 문서 작성 결과는 `outputs.approval` 및 `outputs.email_text`, 검사는 `evaluation`·`approval_check`·`email_validation`·`email_check`를 보면 됩니다. [분석 재작성 제어](../services/agents.py#L415) · [최종 검토 메모](../services/agents.py#L512) · [실행 기록 필드](../services/run_record.py#L103) · [개발 사례 안내](../dev/README.md)

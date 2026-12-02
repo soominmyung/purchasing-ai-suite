@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     # evidence and verdict, enforced by structured outputs).
     judge_model: str = "claude-haiku-5-5"
     judge_effort: str = "high"
-    # An analysis that fails a blocking code check is sent back to the analysis agent with the
-    # failures, up to this many times, before any document is written (services/agents.py).
+    # An analysis that fails a blocking check is sent back to the analysis agent with the failures
+    # before any document is written: up to this many times for the code checks, and as many
+    # again for the judge's checks (services/agents.py).
     analysis_rewrites: int = 2
     # Time limits on every model call, so one call that never answers cannot hold up a run.
     # A judge call that runs out is retried once and then recorded as "Not checked"; the
