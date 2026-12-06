@@ -15,7 +15,7 @@ and by an LLM judge before the buyer sees it.
 | Code and LLM roles | Code: risk, order dates and quantities, history retrieval, document assembly. LLM: reading the history, judgements, wording |
 | History retrieval | Metadata-based RAG: documents found by their supplier, item and date headers, given to the model whole; no embeddings or similarity search; a document left out is reported, not silently missed (see [History retrieval](#history-retrieval-metadata-based-rag)) |
 | Quality checks | 36 checks across the three documents (code and LLM judge); a blocking failure in the analysis, or internal data in the email, is sent back with the reasons to be rewritten (the analysis up to twice for the code checks and twice for the judge's, the email up to twice), and review-only failures are noted in the draft |
-| Model choice | Every agent's model and effort chosen on the same inputs, scored by the checks and with every output reviewed manually (see [Model choice](#model-choice)) |
+| Model choice | Every agent's model and effort chosen on the same inputs, scored by the checks, with every output reviewed and the final candidates' outputs read side by side (see [Model choice](#model-choice)) |
 | Time and cost | About 95 s and $0.05 for one supplier (five items), all checks included: 84–106 s in 13 runs with no rewrite; one analysis rewrite takes it to about 155 s and $0.09 |
 
 ---
@@ -124,7 +124,7 @@ like this supplier's. The design in full: [`docs/history_retrieval.md`](docs/his
 
 | Document | Checks | By | On failure |
 |---|---|---|---|
-| Analysis | C1–C10 (format, items, figures, citations, recalculated dates) and J1a–J8 (history stated, not distorted, applied to the right supplier and item; changes justified and sized; supplier questions free of internal data) | Code, LLM judge | Blocking: rewrite (up to 2). Warnings: note in the draft |
+| Analysis | C1–C10 (format, items, figures, citations, recalculated dates) and J1a–J8 (history stated, not distorted, applied to the right supplier and item; changes justified and sized; supplier questions free of internal data) | Code, LLM judge | Blocking: rewrite (up to 2 for code, 2 for judge). Warnings: note in the draft |
 | Purchase request | P1a–c (nothing added, figures as given, meaning kept), P2 (length), P3 (citations) | LLM judge, code | Note in the draft |
 | Supplier email | E1–E3 (no internal data; nothing said about the supplier's past beyond what the questions passed on say; no item outside the order) | Code, LLM judge | Rewrite (up to 2), then note |
 | | E4–E7 (every point asked, no repeat, earliest dispatch asked, tone of a request, without blame) | LLM judge, in the same call | Note in the draft |
@@ -134,7 +134,7 @@ Definitions: [`docs/eval_rubric.md`](docs/eval_rubric.md) · Model I/O examples 
 **The judge was validated before use:**
 on samples with a planted fault, each judged three times, it caught 92.7% of the analysis faults
 (41 samples) and every purchase-request fault (8 samples), with 4.7% and 0% of verdicts changing
-between runs. Against hand scores of six other outputs it failed 2.3% of the analysis verdicts a
+between runs. Against manual scores of six other outputs it failed 2.3% of the analysis verdicts a
 person had passed and 31.4% of the purchase-request ones: those were stricter readings of wording
 (the "only" in "only 5 weeks to stockout" taken as a judgement), and the purchase-request checks
 are warnings shown to the buyer, where a missed error costs more than a second look.
@@ -144,18 +144,18 @@ are warnings shown to the buyer, where a missed error costs more than a second l
 ## Model choice
 
 Each agent's model was chosen on fixed inputs, scored by the checks above, with every output
-reviewed manually. The sample was sized to the decision: with 25 inputs per setting, two settings
+reviewed one by one. The sample was sized to the decision: with 25 inputs per setting, two settings
 that differ by about six outputs or more are told apart on the counts alone, and the candidates
 ruled out differed by that much or more, so the comparison was not enlarged further. Where the
-counts were close, the choice was made by reading every output for its quality, together with
-time and cost.
+counts were close, the choice was made by reading the final candidates' outputs for their quality, together
+with time and cost.
 
 | Agent | Chosen | Compared with | Sample | What it showed |
 |---|---|---|---|---|
 | Analysis | `gpt-6.1-sol`, medium effort | `gpt-4o`, `gpt-6-luna`, `claude-sonnet-5-5`, Gemini Flash (7 models, 9 settings) | 2 cases, 2–4 runs per setting | `gpt-4o` ruled out: none of its 4 first answers passed, and its recalculated figures were wrong. The settings left in each passed 4 of 4, so the choice was made on how specific their questions and actions were, and on cost. On the 25 evaluation cases the chosen model's first answer passed every blocking check in 24 |
-| Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | 51 samples (49 with a fault), each judged 3 times; 89 hand-scored verdicts on 6 other outputs | The only setting inside both limits set before the runs (faults caught at least 90%, verdicts changing between runs at most 5%) on both documents: 92.7% and 4.7% on the analysis, 100% and 0% on the purchase request |
-| Purchase request | `gpt-6.1-sol`, low effort | `gpt-4o`, `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | `gpt-4o` and `gpt-5.4-mini` ruled out: 22 and 18 of 25 outputs with an issue, against 7 and 2 for `gpt-6.1-sol` in the same round. In the final round low and medium effort had 1 and 0; with the quality level on reading, low was chosen as faster and cheaper |
-| Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output read | Compared on keeping to the prompt: its rules on wording for the supplier, and no internal information. No setting exposed internal information. `gpt-5.4-mini` ruled out: 6–7 of 25 emails broke a wording rule, against 0. `gpt-6-luna` had 0–3; only `gpt-6.1-sol` kept to the prompt in all 25 |
+| Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | 51 samples (49 with a fault), each judged 3 times; 89 hand-scored verdicts on 6 other outputs | The only setting meeting both pre-set thresholds (faults caught at least 90%, verdicts changing between runs at most 5%) on both documents: 92.7% and 4.7% on the analysis, 100% and 0% on the purchase request |
+| Purchase request | `gpt-6.1-sol`, low effort | `gpt-4o`, `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output reviewed | `gpt-4o` and `gpt-5.4-mini` ruled out: 22 and 18 of 25 outputs with an issue, against 7 and 2 for `gpt-6.1-sol` in the same round. In the final round low and medium effort had 1 and 0; with comparable quality on direct review, low was chosen as faster and cheaper |
+| Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output reviewed | Compared on keeping to the prompt: its rules on wording for the supplier, and no internal information. No setting exposed internal information. `gpt-5.4-mini` ruled out: 6–7 of 25 emails broke a wording rule, against 0. `gpt-6-luna` had 0–3 on review (1–4 by the judge); only `gpt-6.1-sol` passed all 25 on both |
 | Email judge | `claude-haiku-5-5`, medium effort | `gpt-4o-mini`, Haiku low and high | 13 real and 64 planted faults; 162 clean emails | Clean emails failed: 8 of 162 (4.9%), against 55 (34%) for `gpt-4o-mini`; all 13 real faults caught |
 
 ---
