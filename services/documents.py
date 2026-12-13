@@ -698,7 +698,7 @@ def email_other_items(snapshot_date: str | None, items: list[dict], analysis: di
 
 def items_named(text: str, refs: list[dict]) -> list[str]:
     """The items of refs that text names, by name or by code. A name matches whatever its case and
-    whether its parts are joined, spaced or hyphenated ("PlasticCap", "plastic cap", "Plastic-Cap"),
+    whether its parts are joined, spaced or hyphenated ("SesameOil", "sesame oil", "Sesame-Oil"),
     as a whole word only."""
     found = []
     for r in refs:

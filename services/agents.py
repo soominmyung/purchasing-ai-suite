@@ -19,8 +19,8 @@ from langchain_openai import ChatOpenAI
 from config import settings
 from services import documents
 from services.item_grouping import data_issue_lines
-# No style examples for the purchase request or the email: the earlier examples
-# contradict the current rules (an email saying "our stock review", questions as a list).
+# The purchase request and the email are written from their prompts' rules alone: no example
+# documents are retrieved as style samples.
 from services.vector_store import search_history, similar_supplier_documents
 from services.prompts import (
     ANALYSIS_AGENT_SYSTEM,
@@ -39,14 +39,17 @@ from services.run_record import instrument
 
 # Model per agent, recorded with every run (services/run_record.py).
 AGENT_MODELS = {
-    # chosen over gpt-4o, gpt-6-luna and claude-sonnet-5-5 on the same prompt and cases
-    # (two cases, two to four runs each): the most specific questions and actions from the history
+    # chosen in three steps (README, Model choice): the candidates that got the figures wrong, ran
+    # over the time limit or were refused by the provider were ruled out on two test cases with a
+    # known right answer; of the three left (with claude-sonnet-5-5 and gpt-6-luna) it wrote the
+    # most specific questions and actions from the history; its first answers were then checked
+    # on the 25 evaluation cases
     "analysis": "gpt-6.1-sol",
-    # chosen over gpt-4o, gpt-6-luna and gpt-5.4-mini on the same 25 inputs, at set efforts
-    # (every output read): carries facts, figures and wording over without additions
+    # chosen over gpt-6-luna, gpt-5.4-mini and gpt-4o on the same 25 inputs, at set efforts
+    # (every output reviewed): carries facts, figures and wording over without additions
     "approval": "gpt-6.1-sol",
     # chosen over gpt-5.4-mini and gpt-6-luna at set efforts, on 25 inputs in three rounds
-    # (every email read): writes the analyst's points as plain questions about this order, as
+    # (every email reviewed): writes the analyst's points as plain questions about this order, as
     # the prompt sets out; gpt-5.4-mini copied them in whatever the prompt said
     "email_draft": "gpt-6.1-sol",
     "email_rewrite": "gpt-6.1-sol",
@@ -60,8 +63,8 @@ AGENT_MODELS = {
 }
 # Reasoning effort per agent, set explicitly so a change of API default cannot change a run unseen
 # (left to the API, the default differs by model: medium on
-# gpt-6.1-sol and gpt-6-luna, high on claude-sonnet-5-5). None: the model takes no effort setting
-# (gpt-4o, gpt-4o-mini) or it is left to the API. Recorded with every run (scripts/run_dev_case.py).
+# gpt-6.1-sol and gpt-6-luna, high on claude-sonnet-5-5). None: the model takes no effort setting,
+# or it is left to the API. Recorded with every run (scripts/run_dev_case.py).
 AGENT_EFFORT = {
     "analysis": "medium",
     "approval": "low",  # no issue in 25 at low as at medium, in less than half the time
@@ -90,7 +93,7 @@ def agents_used() -> dict[str, dict[str, Any]]:
     return {role: {"model": model, "effort": AGENT_EFFORT.get(role)} for role, model in AGENT_MODELS.items()}
 
 
-def _llm(model: str = "gpt-4o", effort: str | None = None):
+def _llm(model: str, effort: str | None = None):
     """A chat model by name: OpenAI by default, Anthropic for "claude-..." (or "anthropic:..."),
     Google for "gemini-...". effort: the reasoning effort (low, medium, high, ...) for the models
     that take one; None leaves it to the API."""

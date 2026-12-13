@@ -19,8 +19,8 @@ def folder(tmp_path, store):
     """A shared folder: two suppliers, one document misfiled, one spelt differently, one with no
     supplier line, one that cannot be read, and a Word file."""
     root = tmp_path / "shared"
-    write_pdf(root / "Kestrel Components/k.pdf", history_text("Kestrel Components", "2025-03-01", "A notice."))
-    write_pdf(root / "Kestrel Components/wrong_folder.pdf", history_text("Sandori Foods", "2025-03-05", "Misfiled."))
+    write_pdf(root / "Marusol Foods/k.pdf", history_text("Marusol Foods", "2025-03-01", "A notice."))
+    write_pdf(root / "Marusol Foods/wrong_folder.pdf", history_text("Sandori Foods", "2025-03-05", "Misfiled."))
     write_pdf(root / "Sandori Foods/lead_time_notice.pdf", history_text("Sandori Foods", "2025-03-12", "Four weeks longer."))
     write_pdf(root / "Sandori Foods/listing.pdf",
               history_text("Sandori Foods", "2025-03-20", "New listings.", item="Sandori Seasoned Seaweed 40g"))
@@ -88,7 +88,7 @@ def test_a_document_spelt_differently_is_stored_with_a_warning(run):
     assert variant["result"] == "added" and variant["supplier"] == "Sandori Foods Ltd"
     assert "the store holds 3 under a similar name, 'Sandori Foods'" in variant["message"]
     assert "similar name" not in by_path["Sandori Foods/listing.pdf"]["message"]       # the usual spelling
-    assert "Filed under folder 'Kestrel Components'" in by_path["Kestrel Components/wrong_folder.pdf"]["message"]
+    assert "Filed under folder 'Marusol Foods'" in by_path["Marusol Foods/wrong_folder.pdf"]["message"]
     assert printed.count("WARNING") == 2
 
 
@@ -98,7 +98,7 @@ def test_what_is_not_put_right_is_recorded_again_on_every_run(run):
     again = log[len(first):]
     assert results(again) == ["failed", "failed", "not read", "warning", "warning"]
     assert {(row["path"], row["supplier"]) for row in again if row["result"] == "warning"} == {
-        ("Kestrel Components/wrong_folder.pdf", "Sandori Foods"), ("Sandori Foods/variant.pdf", "Sandori Foods Ltd")}
+        ("Marusol Foods/wrong_folder.pdf", "Sandori Foods"), ("Sandori Foods/variant.pdf", "Sandori Foods Ltd")}
 
 
 def test_a_corrected_header_is_replaced_and_its_warning_goes(run, folder):

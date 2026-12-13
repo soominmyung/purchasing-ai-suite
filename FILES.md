@@ -105,6 +105,8 @@ logs go to temporary folders.
 | `test_email_checks.py` | The check on the supplier email: what code catches on its own, what the email judge is shown (the requests, the points they were to cover, the items left out), and which of its verdicts send the email back |
 | `test_history_retrieval.py` | The header and the date forms, which documents an analysis is given (supplier, period, five per scope), and the note about documents filed under a similar supplier name |
 | `test_history_sync.py` | The shared-folder sync and its yearly log: what is added, replaced, removed, failed or not read, and the warnings repeated until corrected |
+| `test_purchase_request.py` | The purchase request's Justification set one sentence to a paragraph, in the Markdown and the Word file; where a sentence ends (not after a short form, a decimal point or a date); the Purpose kept as one paragraph; the items requested placed first |
+| `test_word_tables.py` | Tables in the Word files: as wide as the text on an A4 page, each column's width following what it holds, no date split across lines, a change breaking after its arrow; the approval block high enough to sign in and kept on one page |
 | `test_pipeline_api.py` | A run from CSV to the documents returned, in each mode; what is refused; file names; downloads confined to the output folders; the API key; the run date |
 
 ## `dev/`: a worked example

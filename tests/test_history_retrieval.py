@@ -58,7 +58,7 @@ def test_only_documents_whose_header_names_the_supplier_are_used(store):
     add(store, "Sandori Foods", "2025-03-12", "a.pdf")
     add(store, "SANDORI-FOODS", "2025-03-11", "b.pdf")           # capitals and punctuation aside, the same name
     add(store, "Sandori Foods Ltd", "2025-03-10", "c.pdf")       # another name: not used
-    add(store, "Kestrel Components", "2025-03-09", "d.pdf")      # another supplier
+    add(store, "Marusol Foods", "2025-03-09", "d.pdf")      # another supplier
     docs, counts = search(store)
     assert [d["source"] for d in docs] == ["a.pdf", "b.pdf"]
     assert counts["matched"] == 2
@@ -122,7 +122,7 @@ def test_a_document_about_an_item_outside_the_order_counts_as_about_the_supplier
     ("Sandori Foods", "Sandori Farms", False),
     ("Sun Foods", "Sunny Foods", False),
     ("AB", "ABC Trading", False),                            # too short to go by
-    ("Sandori Foods", "Kestrel Components", False),
+    ("Sandori Foods", "Marusol Foods", False),
 ])
 def test_which_names_count_as_alike(store, a, b, alike):
     assert store.names_alike(a, b) is alike
@@ -136,7 +136,7 @@ def three_spellings(store):
     for n, date in enumerate(("2025-03-20", "2025-01-15", "2024-11-02")):
         add(store, "Sandori Foods Ltd", date, f"ltd_{n}.pdf")
     add(store, "Sandori Foods Co., Ltd.", "2023-06-01", "old.pdf")       # alike, but before the period
-    add(store, "Kestrel Components", "2025-03-01", "k.pdf")
+    add(store, "Marusol Foods", "2025-03-01", "k.pdf")
     return store
 
 
@@ -160,7 +160,7 @@ def test_a_supplier_with_nothing_under_its_own_name_is_told_too(three_spellings)
 
 
 def test_a_supplier_with_no_similar_name_gets_no_note(three_spellings):
-    assert agents.history_notes("Kestrel Components", "2025-04-05") == []
+    assert agents.history_notes("Marusol Foods", "2025-04-05") == []
 
 
 def test_the_note_opens_the_report_and_reaches_no_model(three_spellings, group, analysis):
@@ -180,4 +180,4 @@ def test_the_less_usual_of_two_similar_spellings_carries_the_warning(three_spell
     assert three_spellings.similar_name_warning("Sandori Foods Ltd", counts) is None       # the usual one here
     warning = three_spellings.similar_name_warning("Sandori Foods", counts)
     assert "the store holds 3 under a similar name, 'Sandori Foods Ltd'" in warning
-    assert three_spellings.similar_name_warning("Kestrel Components", counts) is None
+    assert three_spellings.similar_name_warning("Marusol Foods", counts) is None

@@ -143,20 +143,48 @@ are warnings shown to the buyer, where a missed error costs more than a second l
 
 ## Model choice
 
-Each agent's model was chosen on fixed inputs, scored by the checks above, with every output
-reviewed one by one. The sample was sized to the decision: with 25 inputs per setting, two settings
-that differ by about six outputs or more are told apart on the counts alone, and the candidates
-ruled out differed by that much or more, so the comparison was not enlarged further. Where the
-counts were close, the choice was made by reading the final candidates' outputs for their quality, together
-with time and cost.
+The models that write (analysis, purchase request, supplier email) were chosen in the same order.
+The candidates were run on the same inputs and scored by the checks above, with every output
+reviewed one by one. Those that could not do the work were ruled out. The outputs of the candidates
+left were then read side by side, and the choice made on their quality, together with time and
+cost. The two judges were chosen on drafts whose faults are known, by the faults they catch and the
+sound drafts they fail.
 
-| Agent | Chosen | Compared with | Sample | What it showed |
+Each step was run on the inputs its question needs. For the writers of the purchase request and the
+email, where settings differ in how often they slip, that is 25 inputs per setting: two settings
+that differ by about six outputs or more are told apart on the counts alone, and the candidates
+ruled out differed by that much or more, so the comparison was not enlarged further. For the
+analysis model the three steps are set out [below the table](#the-analysis-model-three-steps).
+
+| Agent | Chosen | Compared with | Tested on | What it showed |
 |---|---|---|---|---|
-| Analysis | `gpt-6.1-sol`, medium effort | `gpt-4o`, `gpt-6-luna`, `claude-sonnet-5-5`, Gemini Flash (7 models, 9 settings) | 2 cases, 2–4 runs per setting | `gpt-4o` ruled out: none of its 4 first answers passed, and its recalculated figures were wrong. The settings left in each passed 4 of 4, so the choice was made on how specific their questions and actions were, and on cost. On the 25 evaluation cases the chosen model's first answer passed every blocking check in 24 |
+| Analysis | `gpt-6.1-sol`, medium effort | `claude-sonnet-5-5`, `gpt-6-luna`, `gpt-4o`, Gemini Flash (7 models, 9 settings) | Candidates: two test cases with a known right answer, 2–4 runs per setting. Chosen model: the 25 evaluation cases | Three ruled out on the test cases: wrong figures after a lead-time change, calls over the time limit, calls refused. The three left had every figure right in every run, so their outputs were read side by side: Sol's actions say what to secure and by when, as dates, at a lower cost than Sonnet. On the 25 evaluation cases its first answer passed every blocking check in 24 |
 | Judge | `claude-haiku-5-5`, high effort | Haiku medium, `gpt-6-luna`, Gemini Flash-Lite | 51 samples (49 with a fault), each judged 3 times; 89 hand-scored verdicts on 6 other outputs | The only setting meeting both pre-set thresholds (faults caught at least 90%, verdicts changing between runs at most 5%) on both documents: 92.7% and 4.7% on the analysis, 100% and 0% on the purchase request |
-| Purchase request | `gpt-6.1-sol`, low effort | `gpt-4o`, `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output reviewed | `gpt-4o` and `gpt-5.4-mini` ruled out: 22 and 18 of 25 outputs with an issue, against 7 and 2 for `gpt-6.1-sol` in the same round. In the final round low and medium effort had 1 and 0; with comparable quality on direct review, low was chosen as faster and cheaper |
+| Purchase request | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-4o`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output reviewed | `gpt-5.4-mini` and `gpt-4o` ruled out: 18 and 22 of 25 outputs with an issue, against 7 and 2 for `gpt-6.1-sol` in the same round. In the final round low and medium effort had 1 and 0; with comparable quality on direct review, low was chosen as faster and cheaper |
 | Supplier email | `gpt-6.1-sol`, low effort | `gpt-5.4-mini`, `gpt-6-luna` at several efforts | 25 inputs per setting, every output reviewed | Compared on keeping to the prompt: its rules on wording for the supplier, and no internal information. No setting exposed internal information. `gpt-5.4-mini` ruled out: 6–7 of 25 emails broke a wording rule, against 0. `gpt-6-luna` had 0–3 on review (1–4 by the judge); only `gpt-6.1-sol` passed all 25 on both |
 | Email judge | `claude-haiku-5-5`, medium effort | `gpt-4o-mini`, Haiku low and high | 13 real and 64 planted faults; 162 clean emails | Clean emails failed: 8 of 162 (4.9%), against 55 (34%) for `gpt-4o-mini`; all 13 real faults caught |
+
+### The analysis model: three steps
+
+1. **Ruling out: can the model do the work at all?** Two test cases written so that the right
+   answer is known. In one the history calls for a longer lead time for every item, so each item's
+   risk level, gap and latest order date have to be worked out again; in the other it does not (a
+   hold the supplier reports fixed), so the lead time has to be left as it is. Three were ruled out
+   here: `gpt-4o` for wrong figures after the lead-time change (7–8 of them in every run, found by
+   the code checks), `gpt-6-luna` at high effort for calls over the 60-second limit, and Gemini
+   Flash for calls the provider refused.
+2. **Reading the candidates left: whose analysis is the most use to the buyer?** `gpt-6.1-sol`,
+   `claude-sonnet-5-5` and `gpt-6-luna`, each at medium effort, had every figure right in every
+   run, so the counts no longer told them apart. Their outputs were read side by side for what the analysis is for: the questions
+   and actions it draws from the history. Sol's actions say what to secure and by when, as dates
+   ("arriving by 28 June 2025"). Luna's stayed general ("Confirm the revised lead time and delivery
+   dates …"). Sonnet asked the broadest questions, at 1.3–1.6 times Sol's cost (at high effort it
+   did no better than at medium, and was slower and dearer), and it is of the judge's model family,
+   which would leave the analysis judged by a model of its own family.
+3. **Checking the choice: does it hold in the other situations the pipeline meets?** The chosen
+   model was run on the 25 evaluation cases (no history, a supplier incident, an item incident, a
+   document whose subject is ambiguous, missing values and others): its first answer passed every
+   blocking check in 24.
 
 ---
 
@@ -262,11 +290,12 @@ A case with a stock CSV and history documents is in
 runs it through the whole pipeline and records it under `dev/runs/`; a recorded run of that case:
 [`dev/runs/2026-12-01_192225_sandori-foods-sample/`](dev/runs/2026-12-01_192225_sandori-foods-sample/).
 
-**Tests.** `pip install -r requirements-dev.txt`, then `python -m pytest`: 142 tests in about ten
-seconds, with no model call and nothing written outside temporary folders. They cover the figures
-code works out from the stock CSV, the code checks (a fault planted for each of C1 to C10), history
-retrieval, the shared-folder sync and its log, the check on the supplier email, and the run from
-CSV to the documents returned
+**Tests.** `pip install -r requirements-dev.txt`, then `python -m pytest`: about 180 tests in under
+twenty seconds, with no model call and nothing written outside temporary folders. They cover the
+figures code works out from the stock CSV, the code checks (a fault planted for each of C1 to C10),
+history retrieval, the shared-folder sync and its log, the check on the supplier email, the layout
+of the purchase request and of the tables in the Word files, and the run from CSV to the documents
+returned
 ([`tests/`](tests/)).
 
 **Main settings** (`config.py`, overridable by environment variables): `judge_model`,

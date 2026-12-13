@@ -15,10 +15,11 @@ class Settings(BaseSettings):
     # API access token (X-API-Key header verification)
     api_access_token: Optional[str] = None
 
-    # The judge: the model that makes the judgement checks on the analysis, the purchase request
-    # and the email (three calls, one per output, all with these settings). From a different
-    # provider than the model that writes them (gpt-6.1-sol), so no output is judged by its own
-    # author or a model of the same family.
+    # The judge: the model that makes the judgement checks on the analysis and the purchase
+    # request (one call per output, with these settings). The email has its own judge, the same
+    # model at medium effort (services/agents.py). From a different provider than the model that
+    # writes them (gpt-6.1-sol), so no output is judged by its own author or a model of the same
+    # family.
     # Needs CLAUDE_API_KEY (or ANTHROPIC_API_KEY).
     #
     # Chosen by judge validation on seeded faults and hand scores: Haiku thinking at high
@@ -31,8 +32,8 @@ class Settings(BaseSettings):
     # again for the judge's checks (services/agents.py).
     analysis_rewrites: int = 2
     # Time limits on every model call, so one call that never answers cannot hold up a run.
-    # A judge call that runs out is retried once and then recorded as "Not checked"; the
-    # documents do not wait for the judge (services/agents.py).
+    # A judge call that runs out is retried once; its checks are then recorded as "Not checked",
+    # which counts as not passed (services/quality_checks.py).
     llm_timeout_seconds: int = 60
     llm_retries: int = 1
     judge_timeout_seconds: int = 90
