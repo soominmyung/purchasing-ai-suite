@@ -79,8 +79,10 @@ def full_run(case: dict, group: dict, folder: Path) -> dict:
         for node, update in event.items():
             print(f"{time.perf_counter() - started:6.1f}s  {node} done", flush=True)
             merge_update(state, update)
+    for d in state.get("failed_documents") or []:
+        print(f"NOT MADE: {d['document']}, stopped at {d['step']}: {d['error']}", flush=True)
     for name, key in DOCUMENTS:
-        if not state.get(key):  # every item still Low: no purchase request or email
+        if not state.get(key):  # every item still Low: no purchase request or email; or failed_documents
             continue
         (folder / f"{name}.md").write_text(state.get(key) or "", encoding="utf-8")
         save_markdown_to_docx(folder / f"{name}.docx", state.get(key) or "")
@@ -97,6 +99,7 @@ def full_run(case: dict, group: dict, folder: Path) -> dict:
         "analysis_used_attempt": state.get("analysis_used_attempt"),
         "email_validation": state.get("validation_log"),
         "document_issues": state.get("document_issues"),
+        "failed_documents": state.get("failed_documents"),
     }
 
 

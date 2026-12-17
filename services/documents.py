@@ -449,8 +449,40 @@ def check_note_lines(results: list[dict]) -> list[str]:
     return out
 
 
-def fill_check_notes(markdown: str, results: list[dict]) -> str:
-    lines = check_note_lines(results)
+def not_made_note(names: list[str]) -> list[str]:
+    """The line at the top of the analysis report when another draft could not be made, so that the
+    buyer does not take the drafts received for all of them."""
+    if not names:
+        return []
+    them = "it" if len(names) == 1 else "them"
+    return [_red(f"**Not made because of an error:** {' and '.join(names)}. Run this supplier again, or write {them} by hand."), ""]
+
+
+def render_not_completed(supplier: str, snapshot_date: str, items: list[dict], run_id: str) -> str:
+    """For the buyer, in place of the drafts of a supplier whose run stopped on an error."""
+    return "\n".join([
+        f"# Not completed — {supplier}", "", *_date_header(snapshot_date), "",
+        _red("**This supplier was not completed because of an error.** There is no analysis report, purchase request "
+             "or supplier email for it in this run. Run it again, or review it by hand. If it stops again, give the "
+             "operator the run id below."), "",
+        "## Items not reviewed", "", *[f"- {it.get('item_name')} ({it.get('item_code')})" for it in items], "",
+        f"Run id: {run_id}"]) + "\n"
+
+
+def rewrite_limit_note(result: dict | None, what: str) -> list[str]:
+    """The line above the problems of an analysis that still failed a blocking check once its
+    rewrites were used up. Nothing for one that passed, or whose checks could only not be answered:
+    neither came from the limit. what: how the line starts, in the words of the document it is for."""
+    from services.quality_checks import BLOCKING
+    failed = any(v.get("severity") == BLOCKING and v.get("pass") is False
+                 for v in ((result or {}).get("checks") or {}).values())
+    return [_red(f"{what} produced after the rewrite limit was reached. The remaining problems are listed below."),
+            ""] if failed else []
+
+
+def fill_check_notes(markdown: str, results: list[dict], first: list[str] | None = None) -> str:
+    """first: lines placed before the check results (not_made_note, rewrite_limit_note)."""
+    lines = (first or []) + check_note_lines(results)
     return (markdown or "").replace(CHECK_NOTES + "\n", "\n".join(lines) + ("\n" if lines else ""))
 
 
@@ -766,7 +798,8 @@ def render_email(email_text: str, items: list[dict], analysis: dict, supplier: s
     parts, problems = email_parts(email_text)
     note = _red(EMAIL_NOTE)
     if check_failure:
-        note += "  \n" + _red(f"The email check still failed after {drafts} drafts; check before sending: {check_failure}")
+        note += "  \n" + _red(f"This email was produced after the rewrite limit was reached ({drafts} drafts). "
+                               f"The remaining problems must be corrected before sending: {check_failure}")
     # CHECK_NOTES: the warnings (E4-E7) not passed, filled in by agents.finish_node
     blocks = [note + "\n\n" + CHECK_NOTES, f"Dear {supplier} Team,", EMAIL_PURPOSE, "\n".join(email_item_lines(items, analysis)),
               parts["requests"], EMAIL_CLOSING, "\n".join(SIGNATURE)]

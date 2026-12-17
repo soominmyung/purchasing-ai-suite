@@ -858,13 +858,18 @@ def checks_table(result: dict[str, Any], names: dict[str, str]) -> str:
     return "| Check | Severity | Result | Reason |\n| --- | --- | --- | --- |\n" + "\n".join(rows) + "\n"
 
 
-def evaluation_markdown(supplier: str, result: dict[str, Any], judge: str = "", run_id: str = "",
+def evaluation_markdown(supplier: str, result: dict[str, Any] | None, judge: str = "", run_id: str = "",
                         snapshot_date: str = "", attempts: list[dict] | None = None,
-                        used_attempt: int | None = None) -> str:
+                        used_attempt: int | None = None, stopped: str = "") -> str:
     """The quality-check document: a checklist with the reason for each result, the run it belongs
     to, and how the analysis got there (each attempt, how many blocking checks it failed and
     which, and the attempt the documents are built from).
-    judge: the analysis judge as the document names it (services/agents.judge_label)."""
+    judge: the analysis judge as the document names it (services/agents.judge_label).
+    stopped: where a run that did not reach its end stopped, and on what error. The document then
+    holds what was checked until then, and names the attempt the results belong to instead of the
+    one used for the documents. result is None when the judge had not answered for any attempt."""
+    if stopped:
+        return _stopped_markdown(supplier, result, judge, run_id, snapshot_date, attempts or [], used_attempt, stopped)
     head = ["# Analysis Quality Check", "", f"**Supplier:** {supplier}  "]
     if run_id:
         head.append(f"**Run id:** {run_id}  ")
@@ -880,16 +885,49 @@ def evaluation_markdown(supplier: str, result: dict[str, Any], judge: str = "", 
                  "| Attempt | Judge run | Blocking checks failed | Failed checks and reasons | Used for the documents |",
                  "| --- | --- | --- | --- | --- |"]
         for a in attempts:
-            failed = [f"{k} ({CHECK_NAMES.get(k, k)}): {str(v.get('detail') or '')}" for k, v in a["checks"].items()
-                      if SEVERITY.get(k) == BLOCKING and v.get("pass") is False]
-            cell = "; ".join(failed).replace("|", "/").replace("\n", " ") or "none"
-            judged = "yes" if a.get("judged") else "no (a code check failed first)"
-            count = a.get("blocking_failed", len(failed))  # as recorded: the number the attempts are compared on
-            head.append(f"| {a['attempt']} | {judged} | {count} | {cell} | "
-                        f"{'yes' if a['attempt'] == used else 'no'} |")
+            cells, count = _attempt_cells(a)
+            head.append(f"{cells} {'yes' if a['attempt'] == used else 'no'} |")
         head.append("")
         if used_attempt or (len(attempts) > 1 and count):  # the last attempt still failed: no rewrite was left
             head += [f"The rewrites were used up; the documents are built from attempt {used}, the one "
                      "with the fewest blocking failures.", ""]
     head += ["## Analysis Checks", ""]
+    return "\n".join(head) + "\n" + checks_table(result, CHECK_NAMES)
+
+
+def _attempt_cells(a: dict) -> tuple[str, int]:
+    """One attempt's row of the Attempts table, up to its last column, and how many blocking
+    checks it failed."""
+    failed = [f"{k} ({CHECK_NAMES.get(k, k)}): {str(v.get('detail') or '')}" for k, v in a["checks"].items()
+              if SEVERITY.get(k) == BLOCKING and v.get("pass") is False]
+    cell = "; ".join(failed).replace("|", "/").replace("\n", " ") or "none"
+    judged = "yes" if a.get("judged") else "no (a code check failed first)"
+    count = a.get("blocking_failed", len(failed))  # as recorded: the number the attempts are compared on
+    return f"| {a['attempt']} | {judged} | {count} | {cell} |", count
+
+
+def _stopped_markdown(supplier: str, result: dict[str, Any] | None, judge: str, run_id: str, snapshot_date: str,
+                      attempts: list[dict], used_attempt: int | None, stopped: str) -> str:
+    """evaluation_markdown for a run that stopped on an error."""
+    head = ["# Analysis Quality Check", "", f"**Supplier:** {supplier}  "]
+    if run_id:
+        head.append(f"**Run id:** {run_id}  ")
+    if snapshot_date:
+        head.append(f"**Snapshot date:** {snapshot_date}  ")
+    head.append(f"**Run stopped:** {stopped}  ")
+    if not attempts:
+        return "\n".join(head + ["**Result:** No results: the run stopped before the first checks were finished."]) + "\n"
+    if result:
+        # An earlier attempt checked again (used_attempt), or the last one the judge answered for
+        number = used_attempt or max(a["attempt"] for a in attempts if a.get("judged"))
+        head += [f"**Result (attempt {number}):** {verdict_sentence(result)}  ",
+                 "**Checked by:** code" + (f", and {judge} for the judgement checks" if judge else "")]
+    else:
+        number = attempts[-1]["attempt"]
+        result = {"checks": {k: {**v, "severity": SEVERITY.get(k, BLOCKING)} for k, v in attempts[-1]["checks"].items()}}
+        head += ["**Result:** Not decided: the run stopped before the judge's checks were finished.  ", "**Checked by:** code"]
+    head += ["", "## Attempts", "", "| Attempt | Judge run | Blocking checks failed | Failed checks and reasons |",
+             "| --- | --- | --- | --- |"]
+    head += [_attempt_cells(a)[0] for a in attempts]
+    head += ["", f"## Analysis Checks (attempt {number})", ""]
     return "\n".join(head) + "\n" + checks_table(result, CHECK_NAMES)

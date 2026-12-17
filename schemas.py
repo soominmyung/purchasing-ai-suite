@@ -17,8 +17,12 @@ class RunPipelineRequest(BaseModel):
 class RunPipelineResponse(BaseModel):
     """Pipeline execution result."""
     groups: list[dict[str, Any]] = Field(default_factory=list)  # Item Grouping result
-    reports: list[dict[str, Any]] = Field(default_factory=list)  # snapshot_date_supplier → markdown
+    # Analysis reports, after a notice for each supplier whose run stopped on an error (see failures)
+    reports: list[dict[str, Any]] = Field(default_factory=list)
     requests: list[dict[str, Any]] = Field(default_factory=list)  # purchase request markdown
     emails: list[dict[str, Any]] = Field(default_factory=list)  # email draft text
     evaluations: list[dict[str, Any]] = Field(default_factory=list)  # AI quality report
+    # What an error kept from being made: supplier, document and error. document is "pr" or
+    # "email_draft" when only that one is missing above, and null when the supplier has no draft at all
+    failures: list[dict[str, Any]] = Field(default_factory=list)
     run_id: Optional[str] = None  # the run record's id (runs/<run_id>.json)

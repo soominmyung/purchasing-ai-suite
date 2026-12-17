@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from config import settings
 from services.prompts import PROMPT_VERSION, prompt_hashes
@@ -52,6 +52,15 @@ def client_ip(request: Any) -> str:
         if forwarded:
             return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
+
+
+def failed_step(error: Exception, among: Iterable[str] | None = None) -> str:
+    """The node recorded with this error in the supplier group being run; empty when the error came
+    from outside the nodes, as when a Word file cannot be saved. among: the nodes to look at, for
+    the two document branches, which run side by side and can stop on the same error."""
+    reason = f"{type(error).__name__}: {error}"
+    return next((n["node"] for n in _group_nodes.get() or []
+                 if n.get("error") == reason and (among is None or n["node"] in among)), "")
 
 
 def note_usage(model: str, input_tokens: int, output_tokens: int) -> None:
@@ -152,9 +161,13 @@ class RunRecord:
     def finish_group(self, entry: dict, final_state: dict, files: dict[str, str], error: Exception | None = None) -> None:
         _group_nodes.reset(self._token)
         log = final_state.get("validation_log") or []
+        not_made = final_state.get("failed_documents") or []
         entry.update({
-            "status": "failed" if error else "completed",
-            "error": f"{type(error).__name__}: {error}" if error else None,
+            # incomplete: the analysis report was made, but not the documents in failed_documents
+            "status": "failed" if error else "incomplete" if not_made else "completed",
+            "error": (f"{type(error).__name__}: {error}" if error
+                      else "; ".join(f"{d['document']}: {d['error']}" for d in not_made) or None),
+            "failed_documents": not_made,
             "history_docs": final_state.get("history_docs") or [],
             "outputs": {
                 "analysis": final_state.get("analysis_output"),
@@ -187,8 +200,9 @@ class RunRecord:
             self.data["status"] = "failed"
             self.data["error"] = f"{type(error).__name__}: {getattr(error, 'detail', None) or error}"
         else:
-            failed = [g for g in self.data["groups"] if g["status"] != "completed"]
-            self.data["status"] = "failed" if failed else "completed"
+            # incomplete: something was returned, but not for every supplier or not every document
+            done = all(g["status"] == "completed" for g in self.data["groups"])
+            self.data["status"] = "completed" if done else "incomplete"
         if not settings.run_records_enabled:
             return None
         RUNS_DIR.mkdir(parents=True, exist_ok=True)

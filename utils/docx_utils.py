@@ -1,6 +1,6 @@
 """
 Save markdown/plain text to Word (.docx).
-Output folders: output/analysis, output/pr, output/email_draft, output/evaluation.
+Output folders: output/analysis, output/pr, output/email_draft, output/evaluation, output/not_completed.
 Markdown pipe tables (| a | b |) are converted to real Word tables, as wide as the text, each
 column's width following what it holds.
 markdown_to_docx_bytes() builds .docx in memory (no disk) for stream/base64 download.
@@ -21,9 +21,10 @@ ANALYSIS_DIR = OUTPUT_ROOT / "analysis"
 PR_DIR = OUTPUT_ROOT / "pr"
 EMAIL_DRAFT_DIR = OUTPUT_ROOT / "email_draft"
 EVALUATION_DIR = OUTPUT_ROOT / "evaluation"
+NOT_COMPLETED_DIR = OUTPUT_ROOT / "not_completed"
 # The kinds of document and the folder each is saved in. The kind is also the file name's prefix.
 OUTPUT_DIRS = {"analysis": ANALYSIS_DIR, "pr": PR_DIR, "email_draft": EMAIL_DRAFT_DIR,
-               "evaluation": EVALUATION_DIR}
+               "evaluation": EVALUATION_DIR, "not_completed": NOT_COMPLETED_DIR}
 
 
 def _ensure_dirs() -> None:
@@ -128,6 +129,27 @@ def markdown_for_web(text: str) -> str:
     the highlighted values shown in bold."""
     text = re.sub(r"\[\[/?red\]\]", "", text or "")
     return re.sub(r"==(.+?)==", r"**\1**", text)
+
+
+NOT_WORD_NOTE = ("This document could not be converted to Word, so it is sent as plain text. "
+                 "The wording is complete; only the layout is missing. What would be red in Word, to be "
+                 "deleted before use, starts with [red].")
+
+
+def markdown_to_text_bytes(content: str) -> bytes:
+    """A document as a plain text file, for when it cannot be made into a Word file: NOT_WORD_NOTE,
+    then the text without its markup. Red text keeps a mark, as the drafts ask the buyer to delete
+    everything in red; its end is marked too when other text follows on the line. Written as
+    Windows reads it in any language (UTF-8 with a byte order mark, CRLF)."""
+    content = re.sub(r"\[\[/red\]\](?=[ \t]*$)", "", content or "", flags=re.MULTILINE)
+    content = content.replace("[[red]]", "[red] ").replace("[[/red]]", " [/red]")
+    lines = []
+    for line in markdown_for_web(content).split("\n"):
+        if _is_table_row(line) and _is_separator_row(line):
+            continue
+        line = re.sub(r"^#{1,3} ", "", line.rstrip()).replace("**", "")
+        lines.append(re.sub(r"(\*|`)(.+?)\1", r"\2", line))
+    return "\r\n".join([NOT_WORD_NOTE, "", *lines]).encode("utf-8-sig")
 
 
 # The page: A4 with 20 mm side margins, which leaves the text and the tables 170 mm.

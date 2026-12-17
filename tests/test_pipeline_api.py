@@ -4,33 +4,45 @@ files (routers/output.py), and the run date. The model graph is replaced by a st
 returns fixed documents, so these tests cover what code does around the models.
 """
 import base64
+import copy
+import io
+import json
 
+import docx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import routers.pipeline as pipeline
+import services.agents as agents
+import services.run_record as run_record
 import utils.docx_utils as docx_utils
 from config import run_date, settings
 from conftest import API_KEY, ROOT
 
 CSV_HEAD = "SnapshotDate,2025-04-05\n\nItemCode,ItemName,SupplierName,AvailableStock,WksToOOS\n"
 TWO_SUPPLIERS = CSV_HEAD + "1,Item A,Sandori Foods,500,10\n2,Item B,Second Supplier,300,12\n"
+THREE_SUPPLIERS = TWO_SUPPLIERS + "3,Item C,Third Supplier,200,9\n"
+
+
+def attempt(number: int) -> dict:
+    return {"attempt": number, "judged": False, "checks": {}}
 
 
 class StandInGraph:
-    """In place of the model graph: the node events the real graph gives, with fixed documents."""
+    """In place of the model graph: the node events the real graph gives, with fixed documents.
+    fail_on: the suppliers whose model calls fail."""
 
-    def __init__(self, nothing_to_order=False, fail_on=None):
+    def __init__(self, nothing_to_order=False, fail_on=()):
         self.nothing_to_order, self.fail_on, self.started_with = nothing_to_order, fail_on, []
 
     def stream(self, state, config=None):
         self.started_with.append(state)
         supplier = state["supplier"]
-        yield {"analysis": {"analysis_output": {"summary": "s"}, "analysis_attempts": [{"attempt": 1}]}}
-        if supplier == self.fail_on:
+        yield {"analysis": {"analysis_output": {"summary": "s"}, "analysis_attempts": [attempt(1)]}}
+        if supplier in self.fail_on:
             raise RuntimeError(f"model call failed for {supplier}")
-        yield {"evaluation": {"evaluation_result": {"ready": True}, "analysis_attempts": [{"attempt": 2}]}}
+        yield {"evaluation": {"evaluation_result": {"ready": True}, "analysis_attempts": [attempt(2)]}}
         documents = {"report_md": f"# Report for {supplier}", "evaluation_md": f"# Checks for {supplier}",
                      "pr_md": "" if self.nothing_to_order else f"# Request for {supplier}",
                      "email_md": "" if self.nothing_to_order else f"Email for {supplier}",
@@ -59,6 +71,7 @@ class StandInRecord:
 def example_day(monkeypatch):
     """The stock CSVs here are from 2025-04-05, so the runs are taken to be made the day after."""
     monkeypatch.setattr(settings, "run_date", "2025-04-06")
+    monkeypatch.setattr(pipeline, "WORD_RETRY_SECONDS", 0)
 
 
 @pytest.fixture
@@ -145,25 +158,275 @@ def test_the_graph_is_started_with_the_figures_code_worked_out(run):
 def test_the_record_keeps_what_each_node_returned(run):
     _, _, record = run()
     state = record.finished["Sandori Foods"]["state"]
-    assert state["analysis_attempts"] == [{"attempt": 1}, {"attempt": 2}]       # added to by two nodes
+    assert state["analysis_attempts"] == [attempt(1), attempt(2)]       # added to by two nodes
     assert state["document_issues"] == ["issue", "another issue"]
     assert state["report_md"] == "# Report for Sandori Foods"
 
 
-def test_a_model_failure_ends_the_run_with_its_error(run):
-    with pytest.raises(RuntimeError, match="Second Supplier"):
-        run(graph=StandInGraph(fail_on="Second Supplier"))
+@pytest.mark.parametrize("mode", ["embed", "stream", "disk"])
+def test_one_supplier_failing_leaves_the_others_to_be_run(run, mode):
+    response, events, _ = run(csv=THREE_SUPPLIERS, mode=mode, graph=StandInGraph(fail_on=["Second Supplier"]))
+    failure = {"supplier": "Second Supplier", "document": None, "error": "RuntimeError: model call failed for Second Supplier"}
+    assert response["failures"] == [failure]
+    notice, *reports = response["reports"]
+    for drafts in (reports, response["requests"], response["emails"]):
+        assert [d["supplier"] for d in drafts] == ["Sandori Foods", "Third Supplier"]
+    # the failed supplier has a file of its own in place of its drafts
+    assert notice["filename"] == "not_completed_2025-04-05_Second_Supplier_RUN.docx"
+    text = word_text(io.BytesIO(base64.b64decode(notice["content_base64"])))
+    assert "This supplier was not completed because of an error." in text and "Item B (2)" in text and "Run id: RUN" in text
+    if mode == "stream":
+        assert ("supplier_failed", failure) in events and events[-1][0] == "complete"
+        assert notice["filename"] in [detail["filename"] for step, detail in events if step == "file_ready"]
 
 
-def test_a_failed_supplier_is_recorded_with_its_error(monkeypatch, output_dirs):
-    monkeypatch.setattr(pipeline, "purchasing_graph", StandInGraph(fail_on="Second Supplier"))
-    record = StandInRecord()
-    with pytest.raises(RuntimeError):
-        pipeline._run_pipeline_inner(TWO_SUPPLIERS, "stock.csv", None, True, record)
+def test_a_run_with_no_failure_names_none(run):
+    assert run()[0]["failures"] == []
+
+
+def test_a_run_in_which_every_supplier_fails_ends_with_the_first_error(run):
+    graph = StandInGraph(fail_on=["Sandori Foods", "Second Supplier"])
+    with pytest.raises(RuntimeError, match="model call failed for Sandori Foods"):
+        run(graph=graph)
+    assert [state["supplier"] for state in graph.started_with] == ["Sandori Foods", "Second Supplier"]
+
+
+def word_conversion_failing(monkeypatch, text: str, times: int) -> list:
+    """Makes the conversion to Word of the given text fail the given number of times; returns the
+    tries made at it."""
+    to_word, tries = pipeline.markdown_to_docx_bytes, []
+
+    def convert(content):
+        if content == text:
+            tries.append(content)
+            if len(tries) <= times:
+                raise ValueError("cannot convert")
+        return to_word(content)
+
+    monkeypatch.setattr(pipeline, "markdown_to_docx_bytes", convert)
+    return tries
+
+
+def test_a_word_file_that_fails_once_is_made_at_the_second_try(run, monkeypatch):
+    tries = word_conversion_failing(monkeypatch, "# Request for Sandori Foods", times=1)
+    response, _, record = run()
+    assert len(tries) == 2 and response["requests"][0]["filename"].endswith(".docx")
+    assert not any("plain text" in issue for issue in record.finished["Sandori Foods"]["state"]["document_issues"])
+
+
+def test_a_draft_that_cannot_be_made_into_a_word_file_is_sent_as_plain_text(run, monkeypatch):
+    word_conversion_failing(monkeypatch, "# Request for Sandori Foods", times=2)
+    response, _, record = run()
+    draft = response["requests"][0]
+    assert draft["filename"] == "pr_2025-04-05_Sandori_Foods_RUN.txt"
+    text = base64.b64decode(draft["content_base64"]).decode("utf-8-sig")
+    assert text.startswith("This document could not be converted to Word") and "\r\nRequest for Sandori Foods" in text
+    # every other draft is as usual, and the operator finds the reason in the run record
+    assert response["failures"] == [] and response["reports"][0]["filename"].endswith(".docx")
+    assert ("pr: no Word file, plain text instead: ValueError: cannot convert"
+            in record.finished["Sandori Foods"]["state"]["document_issues"])
+
+
+def test_a_word_file_that_cannot_be_saved_is_saved_as_text_and_can_be_downloaded(run, api, monkeypatch, output_dirs):
+    save = pipeline.save_docx
+
+    def save_docx(kind, filename, content):
+        if kind != "pr":
+            return save(kind, filename, content)
+        (output_dirs["pr"] / filename).write_bytes(b"half a file")
+        raise OSError("connection lost")
+
+    monkeypatch.setattr(pipeline, "save_docx", save_docx)
+    run(csv=CSV_HEAD + "1,Item A,Sandori Foods,500,10\n", mode="disk")
+    name = "pr_2025-04-05_Sandori_Foods_RUN.txt"
+    assert [f.name for f in output_dirs["pr"].iterdir()] == [name]
+    download = api.get("/api/output/download", params={"filename": name}, headers=API_KEY)
+    assert download.status_code == 200 and download.headers["content-type"].startswith("text/plain")
+    assert "Request for Sandori Foods" in download.content.decode("utf-8-sig")
+
+
+def nothing_can_be_saved(monkeypatch, output_dirs, tmp_path):
+    """The output folder cannot be written to: a file stands where it should be."""
+    (tmp_path / "blocked").write_text("")
+    for kind in output_dirs:
+        output_dirs[kind] = tmp_path / "blocked" / kind
+
+
+def test_a_quality_report_that_cannot_be_saved_does_not_cost_the_buyer_the_drafts(run, monkeypatch, output_dirs, tmp_path):
+    nothing_can_be_saved(monkeypatch, output_dirs, tmp_path)
+    response, _, record = run()
+    assert len(response["reports"]) == len(response["requests"]) == len(response["emails"]) == 2
+    assert "evaluation" not in record.finished["Sandori Foods"]["files"]
+
+
+def test_the_plain_text_version_reads_without_the_markup_but_marks_what_would_be_red():
+    text = docx_utils.markdown_to_text_bytes(
+        "## Items\n\n[[red]]***Delete** this*[[/red]]\nKeep [[red]]*not this*[[/red]] that\n\n"
+        "| Item | Lead |\n| --- | --- |\n| 김치 | ==22== weeks |\n").decode("utf-8-sig")
+    assert text.split("\r\n")[2:] == ["Items", "", "[red] Delete this", "Keep [red] not this [/red] that", "",
+                                      "| Item | Lead |", "| 김치 | 22 weeks |", ""]
+
+
+def test_a_failed_supplier_is_recorded_with_its_error(run):
+    _, _, record = run(graph=StandInGraph(fail_on=["Second Supplier"]))
     assert record.finished["Sandori Foods"]["error"] is None
     failed = record.finished["Second Supplier"]
-    assert isinstance(failed["error"], RuntimeError) and failed["files"] == {}
-    assert failed["state"]["analysis_attempts"] == [{"attempt": 1}]
+    assert isinstance(failed["error"], RuntimeError)
+    assert failed["state"]["analysis_attempts"] == [attempt(1)]
+
+
+# ----- errors on the way, through the real graph
+
+def model_call_failed(*args, **kwargs):
+    raise RuntimeError("model call failed")
+
+
+def word_text(source) -> str:
+    """The text of a Word file: its paragraphs, then its tables."""
+    document = docx.Document(source)
+    cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
+    return "\n".join([p.text for p in document.paragraphs] + cells)
+
+
+@pytest.fixture
+def real_run(case, record, analysis, monkeypatch, output_dirs, stand_in_judge, tmp_path):
+    """Runs the example through the real graph, with the recorded answers in place of the models and
+    the given functions of services/agents replaced; returns the response (None when the run ends
+    with an error), the text of the quality report saved and the supplier's run record."""
+    def run_example(**replaced):
+        answers = {"run_analysis_agent": lambda *a, **k: (copy.deepcopy(analysis), copy.deepcopy(case["history"])),
+                   "run_analysis_rewrite": model_call_failed,
+                   "run_approval_agent": lambda payload: copy.deepcopy(record["outputs"]["approval"]),
+                   "run_email_draft_agent": lambda payload: record["outputs"]["email_text"],
+                   "history_notes": lambda *a: []}
+        for name, answer in {**answers, **replaced}.items():
+            monkeypatch.setattr(agents, name, answer)
+        monkeypatch.setattr(run_record, "RUNS_DIR", tmp_path / "runs")
+        try:
+            response = pipeline._run_pipeline(case["csv"], "stock.csv", embed_files=True).model_dump()
+        except RuntimeError as e:
+            assert str(e) == "model call failed"
+            response = None
+        [saved] = output_dirs["evaluation"].iterdir()
+        [run_file] = (tmp_path / "runs").glob("*.json")
+        kept = json.loads(run_file.read_text(encoding="utf-8"))
+        [supplier] = kept["groups"]
+        assert kept["status"] == supplier["status"]
+        assert supplier["outputs"]["files"]["evaluation"] == saved.name
+        return response, word_text(str(saved)), supplier
+
+    return run_example
+
+
+def report_text(response: dict) -> str:
+    return word_text(io.BytesIO(base64.b64decode(response["reports"][0]["content_base64"])))
+
+
+def test_a_run_without_errors_is_recorded_as_completed(real_run):
+    response, quality, supplier = real_run()
+    assert supplier["status"] == "completed" and supplier["error"] is None and response["failures"] == []
+    assert "Not made" not in report_text(response) and "Not made" not in quality
+    assert "rewrite limit" not in report_text(response)
+
+
+def test_an_error_with_the_email_leaves_the_report_and_the_request(real_run):
+    response, quality, supplier = real_run(run_email_draft_agent=model_call_failed)
+    assert len(response["reports"]) == len(response["requests"]) == 1 and response["emails"] == []
+    assert response["failures"] == [{"supplier": "Sandori Foods", "document": "email_draft",
+                                     "error": "RuntimeError: model call failed"}]
+    assert ("Not made because of an error: the supplier email. Run this supplier again, or write it by hand."
+            in report_text(response))
+    assert "Not made: stopped at the supplier email, on RuntimeError: model call failed" in quality
+    assert "Purchase request cites only documents given (P3)" in quality        # the request's checks kept
+    assert supplier["status"] == "incomplete" and supplier["error"] == "email_draft: RuntimeError: model call failed"
+    assert sorted(supplier["outputs"]["files"]) == ["analysis", "evaluation", "pr"]
+
+
+def test_an_error_with_the_request_leaves_the_report_and_the_email(real_run):
+    response, quality, _ = real_run(run_approval_agent=model_call_failed)
+    assert len(response["reports"]) == len(response["emails"]) == 1 and response["requests"] == []
+    assert "Not made because of an error: the purchase request." in report_text(response)
+    assert "Not made: stopped at the purchase request" in quality and "(E4)" in quality
+
+
+def test_errors_with_both_leave_the_report(real_run):
+    response, quality, supplier = real_run(run_approval_agent=model_call_failed, run_email_draft_agent=model_call_failed)
+    assert len(response["reports"]) == 1 and response["requests"] == response["emails"] == []
+    assert {f["document"] for f in response["failures"]} == {"pr", "email_draft"}
+    assert "the purchase request and the supplier email. Run this supplier again, or write them by hand." in report_text(response)
+    # the same error in both, each named with the step it stopped at
+    assert "stopped at the purchase request, on" in quality and "stopped at the supplier email, on" in quality
+    assert {f["step"] for f in supplier["failed_documents"]} == {"approval", "email_draft"}
+    assert supplier["status"] == "incomplete"
+
+
+def test_a_request_whose_check_stops_on_an_error_is_not_delivered_unchecked(real_run):
+    response, quality, supplier = real_run(approval_checks=model_call_failed)
+    assert response["requests"] == [] and len(response["emails"]) == 1
+    assert "stopped at the check on the purchase request" in quality
+    assert not supplier["outputs"]["pr_md"]
+
+
+LIMIT = "produced after the rewrite limit was reached"
+
+
+def test_drafts_made_after_the_rewrite_limit_say_so_above_the_remaining_problems(real_run, analysis):
+    analysis["summary"] = None
+    response, _, supplier = real_run(run_analysis_rewrite=lambda *a: copy.deepcopy(analysis))
+    assert len(supplier["analysis_attempts"]) == 3                              # the first and two rewrites
+    request = word_text(io.BytesIO(base64.b64decode(response["requests"][0]["content_base64"])))
+    for text, line in ((report_text(response), f"This analysis was {LIMIT}."),
+                       (request, f"This purchase request is based on an analysis {LIMIT}.")):
+        assert f"{line} The remaining problems are listed below." in text
+        assert text.index(line) < text.index("Must be corrected before use")
+
+
+def test_an_email_made_after_the_rewrite_limit_says_so_with_the_remaining_problem(real_run):
+    class SameAgain:
+        def invoke(self, messages):
+            return "Could you confirm the stock level we hold?"
+    response, _, supplier = real_run(run_email_draft_agent=lambda payload: "Could you confirm the stock level we hold?",
+                                     _llm=lambda *a, **k: SameAgain())
+    email = word_text(io.BytesIO(base64.b64decode(response["emails"][0]["content_base64"])))
+    assert f"This email was {LIMIT} (3 drafts)." in email and "Found internal terminology: stock level" in email
+    assert LIMIT not in report_text(response)                                   # the analysis itself passed
+
+
+def test_a_run_stopped_after_the_analysis_checks_keeps_their_results_in_the_quality_report(real_run, monkeypatch):
+    monkeypatch.setattr(agents.documents, "render_analysis_report", model_call_failed)
+    response, quality, supplier = real_run()
+    assert response is None and supplier["status"] == "failed"
+    assert "Run stopped: at the analysis report, on RuntimeError: model call failed" in quality
+    assert "Result (attempt 1): Ready: all" in quality
+    assert "History not distorted (J1b)" in quality                             # the judge's checks included
+    assert "No results: the run stopped before the documents were finished." in quality
+
+
+def test_a_run_stopped_before_any_check_says_so_in_the_quality_report(real_run):
+    response, quality, _ = real_run(run_analysis_agent=model_call_failed)
+    assert response is None
+    assert "Run stopped: at the analysis, on RuntimeError: model call failed" in quality
+    assert "No results: the run stopped before the first checks were finished." in quality
+
+
+def test_a_run_stopped_at_the_rewrite_shows_what_the_code_checks_found(real_run, analysis):
+    analysis["summary"] = None
+    _, quality, _ = real_run()
+    assert "at the rewrite of the analysis" in quality
+    assert "Not decided: the run stopped before the judge's checks were finished." in quality
+    assert "Output format (C1)" in quality and "Fail" in quality
+    assert "(J1b)" not in quality
+
+
+def test_a_quality_report_that_cannot_be_saved_does_not_hide_the_error_that_stopped_the_run(
+        monkeypatch, output_dirs, tmp_path, capsys):
+    nothing_can_be_saved(monkeypatch, output_dirs, tmp_path)
+    monkeypatch.setattr(pipeline, "purchasing_graph", StandInGraph(fail_on=["Sandori Foods"]))
+    record = StandInRecord()
+    with pytest.raises(RuntimeError, match="model call failed"):
+        pipeline._run_pipeline_inner(CSV_HEAD + "1,Item A,Sandori Foods,500,10\n", "stock.csv", None, True, record)
+    assert record.finished["Sandori Foods"]["files"] == {}
+    assert "not saved as text either" in capsys.readouterr().out
 
 
 # ----- what is refused before any model is called

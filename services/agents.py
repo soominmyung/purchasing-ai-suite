@@ -34,7 +34,7 @@ from services.quality_checks import (
     BLOCKING, CHECK_NAMES, SEVERITY, approval_checks, approval_markdown, code_checks, email_checks, email_markdown,
     evaluate_analysis, evaluation_markdown, judge_spec,
 )
-from services.run_record import instrument
+from services.run_record import failed_step, instrument
 
 
 # Model per agent, recorded with every run (services/run_record.py).
@@ -330,6 +330,8 @@ class PurchasingState(TypedDict):
     email_check: dict[str, Any]       # the email judge's checks on its requests (E1-E7)
     # Problems found while assembling the documents (bad citations, missing placeholder)
     document_issues: Annotated[list[str], operator.add]
+    # The purchase request or the email when an error kept it from being made: document, step, error
+    failed_documents: Annotated[list[dict], operator.add]
     # The run id, shown at the foot of the report and in the purchase request
     run_id: str
     evaluation_md: str
@@ -357,7 +359,7 @@ class PurchasingState(TypedDict):
     analysis_used_attempt: int          # set when an earlier attempt is used for the documents
 
 # The state keys with a reducer above: a node's update adds to them instead of replacing them
-ACCUMULATED_KEYS = ("validation_log", "document_issues", "analysis_attempts")
+ACCUMULATED_KEYS = ("validation_log", "document_issues", "analysis_attempts", "failed_documents")
 
 
 def merge_update(state: dict[str, Any], update: dict[str, Any] | None) -> None:
@@ -513,24 +515,27 @@ def finish_node(state: PurchasingState):
     draft note gets the blocking checks not passed and the warnings, which the buyer settles
     before submitting (the judge's results arrive only now, as the documents do not wait for
     them). The analysis report gets the analysis checks not passed at its top, so a buyer who
-    receives only the report (every item Low) still sees when its conclusion needs checking.
+    receives only the report (every item Low) still sees when its conclusion needs checking; its
+    top also names a document that an error kept from being made. Both say so when the analysis
+    still failed once its rewrites were used up.
     The quality-check document, with every result, goes to the operator."""
-    update = {"report_md": documents.fill_check_notes(state.get("report_md") or "",
-                                                      [state.get("evaluation_result") or {}]),
+    evaluation = state.get("evaluation_result") or {}
+    failed = {d["document"] for d in state.get("failed_documents") or []}
+    not_made = documents.not_made_note([name for key, name in DOCUMENT_NAMES.items() if key in failed])
+    update = {"report_md": documents.fill_check_notes(
+                  state.get("report_md") or "", [evaluation],
+                  first=not_made + documents.rewrite_limit_note(evaluation, "This analysis was")),
               "pr_md": documents.fill_check_notes(
-        state.get("pr_md") or "", [state.get("evaluation_result") or {}, state.get("approval_check") or {}])
-        if state.get("pr_md") else ""}  # no purchase request when every item is still Low
+                  state.get("pr_md") or "", [evaluation, state.get("approval_check") or {}],
+                  first=documents.rewrite_limit_note(evaluation, "This purchase request is based on an analysis"))
+              if state.get("pr_md") else ""}  # no purchase request when every item is still Low
     if state.get("evaluation_result"):
         md = evaluation_markdown(state["supplier"], state["evaluation_result"], judge=judge_label("analysis_judge"),
                                  run_id=state.get("run_id") or "",
                                  snapshot_date=state.get("snapshot_date") or "",
                                  attempts=state.get("analysis_attempts") or [],
                                  used_attempt=state.get("analysis_used_attempt"))
-        if state.get("approval_check"):
-            md += approval_markdown(state["approval_check"])
-        if state.get("email_check"):
-            md += email_markdown(state["email_check"], state.get("is_valid_email"), state.get("iteration_count", 0))
-        update["evaluation_md"] = md
+        update["evaluation_md"] = md + document_sections(state)
     if state.get("email_md"):
         # the note lists the warnings; a blocking check still failed is in the note already (email_doc_node)
         warnings = {c: v for c, v in ((state.get("email_check") or {}).get("checks") or {}).items()
@@ -650,13 +655,23 @@ EMAIL_KEYS = ("email_text", "email_md", "email_check", "iteration_count", "corre
 ADDED_KEYS = ("document_issues", "validation_log")  # lists both branches add to
 
 
-def branch(graph, keys: tuple[str, ...]):
+def branch(graph, keys: tuple[str, ...], document: str):
     """A branch run as one node. It hands back only the keys it writes and, of the lists both
     branches add to, only its own additions: a subgraph returns the whole state, and two branches
-    writing the same key in one step would conflict."""
+    writing the same key in one step would conflict.
+
+    An error in a branch stops that branch only: the analysis report and the other document are
+    made all the same. The branch then hands back no document, not even one its check had not
+    finished with, but what it added to the lists and the error (failed_documents)."""
     def run(state: PurchasingState):
-        out = graph.invoke(state)
-        update = {k: out[k] for k in keys if k in out}
+        out, update = state, {}
+        try:
+            for out in graph.stream(state, stream_mode="values"):  # the whole state after each step
+                pass
+            update = {k: out[k] for k in keys if k in out}
+        except Exception as e:
+            update["failed_documents"] = [{"document": document, "step": failed_step(e, graph.nodes),
+                                           "error": f"{type(e).__name__}: {e}"}]
         for k in ADDED_KEYS:
             added = (out.get(k) or [])[len(state.get(k) or []):]
             if added:
@@ -667,8 +682,8 @@ def branch(graph, keys: tuple[str, ...]):
 
 documents_flow = StateGraph(PurchasingState)
 documents_flow.add_node("report", instrument("report", report_node))
-documents_flow.add_node("purchase_request", branch(pr_graph, PR_KEYS))
-documents_flow.add_node("email", branch(email_graph, EMAIL_KEYS))
+documents_flow.add_node("purchase_request", branch(pr_graph, PR_KEYS, "pr"))
+documents_flow.add_node("email", branch(email_graph, EMAIL_KEYS, "email_draft"))
 documents_flow.set_entry_point("report")
 
 
@@ -697,6 +712,7 @@ def documents_node(state: PurchasingState):
     # lists the main graph accumulates: only what the documents added
     update["validation_log"] = out.get("validation_log") or []
     update["document_issues"] = out.get("document_issues") or []
+    update["failed_documents"] = out.get("failed_documents") or []
     return update
 
 
@@ -715,3 +731,54 @@ workflow.add_edge("documents", "finish")
 workflow.add_edge("finish", END)
 
 purchasing_graph = workflow.compile()
+
+
+# The graph's steps as the quality-check document names them, when a run stops in one
+STEP_NAMES = {
+    "analysis": "the analysis", "evaluation": "the checks on the analysis", "rewrite": "the rewrite of the analysis",
+    "report": "the analysis report", "approval": "the purchase request",
+    "approval_check": "the check on the purchase request", "email_draft": "the supplier email",
+    "validator": "the check on the supplier email", "email_doc": "the assembly of the supplier email",
+}
+
+
+# The two documents that can fail on their own, as the notes name them
+DOCUMENT_NAMES = {"pr": "the purchase request", "email_draft": "the supplier email"}
+
+
+def _where_and_why(step: str, error: str) -> str:
+    reason = " ".join(error.split())
+    if len(reason) > 500:  # an API error can carry a whole response; the run record holds it all
+        reason = reason[:500] + "..."
+    return f"at {STEP_NAMES.get(step, step)}, on {reason}" if step else f"on {reason}"
+
+
+def document_sections(state: dict[str, Any]) -> str:
+    """The quality-check document's parts on the purchase request and the supplier email: the
+    results of its checks, or where and why it stopped when it was not made."""
+    failed = {d["document"]: f"**Not made:** stopped {_where_and_why(d['step'], d['error'])}\n"
+              for d in state.get("failed_documents") or []}
+    md = ""
+    if "pr" in failed:
+        md += "\n## Purchase Request Text\n\n" + failed["pr"]
+    elif state.get("approval_check"):
+        md += approval_markdown(state["approval_check"])
+    if "email_draft" in failed:
+        md += "\n## Supplier Email\n\n" + failed["email_draft"]
+    elif state.get("email_check"):
+        md += email_markdown(state["email_check"], state.get("is_valid_email"), state.get("iteration_count", 0))
+    return md
+
+
+def stopped_evaluation(state: dict[str, Any], supplier: str, snapshot_date: str, run_id: str,
+                       error: Exception) -> str:
+    """The quality-check document of a run that stopped on an error, from the state it had reached:
+    where it stopped and why, and the results of the checks done until then."""
+    stopped = _where_and_why(failed_step(error), f"{type(error).__name__}: {error}")
+    md = evaluation_markdown(supplier, state.get("evaluation_result"), judge=judge_label("analysis_judge"),
+                             run_id=run_id, snapshot_date=snapshot_date, attempts=state.get("analysis_attempts") or [],
+                             used_attempt=state.get("analysis_used_attempt"), stopped=stopped)
+    if "report_md" not in state:
+        return md + ("\n## Purchase Request and Supplier Email\n\n"
+                     "No results: the run stopped before the documents were finished.\n")
+    return md + document_sections(state)

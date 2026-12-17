@@ -167,6 +167,17 @@ def test_an_analysis_that_passes_after_a_rewrite_is_built_from_the_rewrite():
     assert "rewrites were used up" not in document
 
 
+def test_a_stopped_run_names_the_attempt_its_results_belong_to():
+    """The second attempt was sent back by code, so the judge's results are the first one's."""
+    result = {"checks": {"J1a": {"pass": False, "detail": "planted", "severity": "blocking"}}, "failed": ["J1a"], "warnings": []}
+    document = qc.evaluation_markdown("Sandori Foods", result, stopped="on RuntimeError: timeout", attempts=[
+        attempt(1, failed=("J1a",)), attempt(2, failed=("C1",), judged=False)])
+    assert "**Run stopped:** on RuntimeError: timeout" in document
+    assert "**Result (attempt 1):** Needs review: 1 of 1" in document and "## Analysis Checks (attempt 1)" in document
+    assert "| 2 | no (a code check failed first) | 1 | C1 (Output format): planted |" in document
+    assert "Used for the documents" not in document
+
+
 def test_each_attempt_shows_how_many_blocking_checks_it_failed_and_which_one_is_used():
     rows, document = attempts_table([attempt(1, failed=("C1", "C2"), judged=False), attempt(2, failed=("C1",), judged=False),
                                      attempt(3, failed=("C1", "J1a"))], used_attempt=2)

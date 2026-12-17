@@ -8,6 +8,7 @@ from datetime import date
 import base64
 import json
 import queue
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -22,22 +23,28 @@ from utils.csv_utils import (
     SNAPSHOT_DATE_KEY, SNAPSHOT_SOURCE_KEY, SNAPSHOT_WARNINGS_KEY, SnapshotDateError, parse_csv_rows,
 )
 from utils.docx_utils import (
+    OUTPUT_DIRS,
     docx_filename,
     markdown_for_web,
     markdown_to_docx_bytes,
+    markdown_to_text_bytes,
     save_docx,
     unique_name_parts,
 )
+from services.documents import render_not_completed
 from services.item_grouping import group_by_supplier_and_recommend, screen_rows
 from services.agents import (
     agents_used,
     merge_update,
     purchasing_graph,
+    stopped_evaluation,
 )
 from services.run_record import RunRecord, client_ip
 from tracing import trace_config
 
 router = APIRouter()
+
+WORD_RETRY_SECONDS = 1.0  # before the second try at a Word file: a folder on the network can be gone for a moment
 
 
 @traceable(run_type="chain", name="Purchasing_Pipeline")
@@ -68,7 +75,12 @@ def _run_pipeline_inner(
 ) -> RunPipelineResponse:
     """Run the pipeline on the content and file name of a CSV, calling progress_callback(step, detail).
     When streaming (progress_callback given) or with embed_files=True, the .docx files are built in
-    memory and returned base64-encoded instead of being saved to disk."""
+    memory and returned base64-encoded instead of being saved to disk. An error with one supplier
+    leaves the others to be run, and one with the purchase request or the email leaves the
+    supplier's other documents: the response names what is missing in failures, and the buyer is
+    told in the files themselves (a notice in place of the supplier's drafts, or a line at the top
+    of its analysis report). Only when every supplier fails as a whole does the run end with an
+    error, the first one."""
     stream_mode = progress_callback is not None
     in_memory = stream_mode or embed_files
 
@@ -100,26 +112,49 @@ def _run_pipeline_inner(
     outputs: dict[str, list[dict[str, Any]]] = {"analysis": [], "pr": [], "email_draft": [], "evaluation": []}
     # Each supplier's name as it appears in its file names, no two the same
     name_parts = unique_name_parts([g["supplier"] for g in groups])
+    failures: list[dict[str, Any]] = []
+    errors: list[Exception] = []  # of the suppliers that failed as a whole
+    stopped: list[tuple[dict[str, Any], dict[str, str]]] = []  # those suppliers, with their files as recorded
     for group in groups:
         entry = record.start_group(group)
         # Filled in as the run goes, so that a run that fails part-way is recorded with what it reached
         final_state: dict[str, Any] = {}
         files: dict[str, str] = {}
+        # Added to outputs once all are made, so that a supplier named in failures has none in the response
+        made: dict[str, list[dict[str, Any]]] = {kind: [] for kind in outputs}
         try:
             _run_graph(group, record.run_id, progress, final_state)
             _add_documents(group, name_parts[group["supplier"]], record.run_id, progress, in_memory,
-                           final_state, files, outputs)
+                           final_state, files, made)
         except Exception as e:
+            _save_stopped_evaluation(group, name_parts[group["supplier"]], record.run_id, final_state, files, e)
             record.finish_group(entry, final_state, files, error=e)
-            raise
+            errors.append(e)
+            stopped.append((group, files))
+            failures.append({"supplier": group["supplier"], "document": None, "error": f"{type(e).__name__}: {e}"})
+            progress("supplier_failed", failures[-1])
+            continue
         record.finish_group(entry, final_state, files)
+        for kind, documents in made.items():
+            outputs[kind] += documents
+        for missing in final_state.get("failed_documents") or []:
+            failures.append({"supplier": group["supplier"], "document": missing["document"], "error": missing["error"]})
+            progress("document_failed", failures[-1])
+    if len(errors) == len(groups):
+        raise errors[0]
+    notices: dict[str, list[dict[str, Any]]] = {"not_completed": []}
+    for group, files in stopped:
+        _add_file("not_completed", render_not_completed(group["supplier"], group["snapshot_date"], group["items"],
+                                                        record.run_id),
+                  "markdown", group, name_parts[group["supplier"]], record.run_id, progress, in_memory, files, notices)
 
     response = RunPipelineResponse(
         groups=groups,
-        reports=outputs["analysis"],
+        reports=notices["not_completed"] + outputs["analysis"],
         requests=outputs["pr"],
         emails=outputs["email_draft"],
         evaluations=outputs["evaluation"],
+        failures=failures,
         run_id=record.run_id,
     )
     if stream_mode:
@@ -149,6 +184,60 @@ def _run_graph(group: dict[str, Any], run_id: str, progress: Callable[..., None]
         merge_update(final_state, event[node_name])
 
 
+def _make_file(kind: str, filename: str, text: str, to_disk: bool) -> tuple[str, str, bytes, str]:
+    """One document as a Word file, built in memory or saved on the server. After a second try that
+    fails too, as a plain text file, so that a finished text always reaches its reader. Returns the
+    file name, the path saved at (empty when in memory, or when the folder cannot be written to),
+    the content, and why it is not a Word file (empty when it is)."""
+    for attempt in (1, 2):
+        try:
+            if not to_disk:
+                return filename, "", markdown_to_docx_bytes(text), ""
+            saved_path = save_docx(kind, filename, text)
+            return filename, saved_path, Path(saved_path).read_bytes(), ""
+        except Exception as e:
+            reason = f"{type(e).__name__}: {e}"
+            if attempt == 1:
+                time.sleep(WORD_RETRY_SECONDS)
+    filename, content, saved_path = f"{Path(filename).stem}.txt", markdown_to_text_bytes(text), ""
+    if to_disk:
+        path = OUTPUT_DIRS[kind] / filename
+        try:
+            path.with_suffix(".docx").unlink(missing_ok=True)  # what a save that broke off may have left
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            saved_path = str(path)
+        except OSError as e:
+            reason += f"; not saved as text either ({type(e).__name__})"
+    return filename, saved_path, content, reason
+
+
+def _add_file(
+    kind: str,
+    text: str,
+    text_key: str,
+    group: dict[str, Any],
+    supplier_part: str,
+    run_id: str,
+    progress: Callable[..., None],
+    in_memory: bool,
+    files: dict[str, str],
+    outputs: dict[str, list[dict[str, Any]]],
+) -> str:
+    """One file for the buyer, added to files (for the run record) and outputs (for the response).
+    Returns why it is not a Word file, empty when it is."""
+    files[kind], saved_path, content, reason = _make_file(
+        kind, docx_filename(kind, group["snapshot_date"], supplier_part, run_id), text, to_disk=not in_memory)
+    b64 = base64.b64encode(content).decode("ascii")
+    outputs[kind].append({
+        "snapshot_date": group["snapshot_date"], "supplier": group["supplier"], text_key: markdown_for_web(text),
+        "filename": files[kind], "saved_path": saved_path, "content_base64": b64,
+    })
+    if in_memory:
+        progress("file_ready", {"filename": files[kind], "content_base64": b64})
+    return reason
+
+
 def _add_documents(
     group: dict[str, Any],
     supplier_part: str,
@@ -164,49 +253,67 @@ def _add_documents(
     streaming, so file_ready reaches only a streaming client."""
     snapshot_date, supplier = group["snapshot_date"], group["supplier"]
 
-    def file_name(kind: str) -> str:
-        return docx_filename(kind, snapshot_date, supplier_part, run_id)
+    def note_issue(kind: str, reason: str) -> None:
+        if reason:  # kept in the run record
+            final_state.setdefault("document_issues", []).append(f"{kind}: no Word file, plain text instead: {reason}")
 
     def add_draft(kind: str, text: str, text_key: str) -> None:
-        """One draft for the buyer: built in memory, or saved on the server and read back."""
-        files[kind] = file_name(kind)
-        if in_memory:
-            saved_path, b64 = "", base64.b64encode(markdown_to_docx_bytes(text)).decode("ascii")
-        else:
-            saved_path = save_docx(kind, files[kind], text)
-            b64 = _read_file_base64(saved_path)
-        outputs[kind].append({
-            "snapshot_date": snapshot_date, "supplier": supplier, text_key: markdown_for_web(text),
-            "filename": files[kind], "saved_path": saved_path, "content_base64": b64,
-        })
-        if in_memory:
-            progress("file_ready", {"filename": files[kind], "content_base64": b64})
+        note_issue(kind, _add_file(kind, text, text_key, group, supplier_part, run_id, progress, in_memory,
+                                   files, outputs))
 
     # The evaluation report is the operator's. Always saved on the server beside the run record;
     # sent with the drafts only when deliver_evaluation_report is on.
     evaluation_md = final_state.get("evaluation_md", "")
-    files["evaluation"] = file_name("evaluation")
-    evaluation_saved_path = save_docx("evaluation", files["evaluation"], evaluation_md)
+    evaluation_name, evaluation_saved_path, content, reason = _make_file(
+        "evaluation", docx_filename("evaluation", snapshot_date, supplier_part, run_id), evaluation_md, to_disk=True)
+    note_issue("evaluation", reason)
+    if evaluation_saved_path:
+        files["evaluation"] = evaluation_name
     if settings.deliver_evaluation_report:
-        b64 = _read_file_base64(evaluation_saved_path)
+        b64 = base64.b64encode(content).decode("ascii")
         outputs["evaluation"].append({
             "snapshot_date": snapshot_date, "supplier": supplier, "markdown": evaluation_md,
             "checks": final_state.get("evaluation_result"),
-            "filename": files["evaluation"], "saved_path": "" if in_memory else evaluation_saved_path,
+            "filename": evaluation_name, "saved_path": "" if in_memory else evaluation_saved_path,
             "content_base64": b64,
         })
-        progress("file_ready", {"filename": files["evaluation"], "content_base64": b64})
+        progress("file_ready", {"filename": evaluation_name, "content_base64": b64})
 
     add_draft("analysis", final_state.get("report_md", ""), "markdown")
 
     pr_md, email_md = final_state.get("pr_md", ""), final_state.get("email_md", "")
-    if not pr_md and not email_md:
+    if not pr_md and not email_md and not final_state.get("failed_documents"):
         # Every item still Low after the analysis: the run ended with the analysis report, whose
         # Summary says so; no purchase request or email file
         progress("nothing_to_request", {"supplier": supplier})
         return
-    add_draft("pr", pr_md, "markdown")
-    add_draft("email_draft", email_md, "text")
+    if pr_md:
+        add_draft("pr", pr_md, "markdown")
+    if email_md:
+        add_draft("email_draft", email_md, "text")
+
+
+def _save_stopped_evaluation(
+    group: dict[str, Any],
+    supplier_part: str,
+    run_id: str,
+    final_state: dict[str, Any],
+    files: dict[str, str],
+    error: Exception,
+) -> None:
+    """The quality-check document of a supplier whose run stopped on an error, saved where that of
+    a finished run is. A failure here is only printed: the error to report is the one that stopped
+    the run."""
+    try:
+        text = stopped_evaluation(final_state, group["supplier"], group["snapshot_date"], run_id, error)
+        name, saved_path, _, reason = _make_file(
+            "evaluation", docx_filename("evaluation", group["snapshot_date"], supplier_part, run_id), text, to_disk=True)
+        if saved_path:
+            files["evaluation"] = name
+        if reason:
+            print(f"quality-check document not made as a Word file: {reason}")
+    except Exception as e:
+        print(f"quality-check document not written: {type(e).__name__}")
 
 
 def _require_fresh_snapshot(snapshot_date: str) -> None:
@@ -223,17 +330,6 @@ def _require_fresh_snapshot(snapshot_date: str) -> None:
             detail=(f"The stock data is from {snapshot_date}, {age} days ago; at most "
                     f"{settings.max_snapshot_age_days} days is accepted. Export a current CSV from SAP and run again."),
         )
-
-
-def _read_file_base64(path_str: str) -> str | None:
-    """A saved file as base64, for clients that do not fetch it from /api/output/download."""
-    path = Path(path_str)
-    if not path.is_file():
-        return None
-    try:
-        return base64.b64encode(path.read_bytes()).decode("ascii")
-    except OSError:
-        return None
 
 
 @router.post("/run", response_model=RunPipelineResponse, dependencies=[Depends(verify_api_access)])
@@ -302,7 +398,9 @@ async def run_pipeline_stream(request: Request, file: UploadFile = File(..., des
     Run the pipeline and stream its progress as Server-Sent Events.
     step: csv_parsing, item_grouping, item_grouping_done; then per supplier the graph's nodes as they
     finish (analysis, evaluation, rewrite, documents, finish), file_ready for each draft, or
-    nothing_to_request when every item is Low; complete at the end, or error.
+    nothing_to_request when every item is Low, document_failed when an error kept its purchase
+    request or email from being made, or supplier_failed when its run stopped on an error; complete
+    at the end, or error when no supplier could be finished.
     """
     if not settings.openai_api_key:
         raise HTTPException(status_code=500, detail="OPENAI_API_KEY not configured")
