@@ -17,7 +17,7 @@ output/
 
 # Runs of the example case, apart from the one kept as a sample
 dev/runs/*
-!dev/runs/2026-12-01_192225_sandori-foods-sample/
+!dev/runs/2026-12-31_113647_sandori-current/
 
 # Sources the portfolio PDFs are built from
 docs/*.html

@@ -7,6 +7,8 @@ import base64
 import copy
 import io
 import json
+import threading
+import time
 
 import docx
 import pytest
@@ -16,6 +18,7 @@ from fastapi.testclient import TestClient
 import routers.pipeline as pipeline
 import services.agents as agents
 import services.run_record as run_record
+from services import quality_checks as qc
 import utils.docx_utils as docx_utils
 from config import run_date, settings
 from conftest import API_KEY, ROOT
@@ -91,6 +94,89 @@ def run(monkeypatch, output_dirs):
 
 def saved_files(output_dirs):
     return sorted(f.name for folder in output_dirs.values() if folder.exists() for f in folder.iterdir())
+
+
+# ----- several suppliers at once
+
+FIVE_SUPPLIERS = THREE_SUPPLIERS + "4,Item D,Fourth Supplier,200,9\n5,Item E,Fifth Supplier,200,9\n"
+
+
+class MeetingGraph(StandInGraph):
+    """Each supplier waits inside its run until as many as `together` are there, so the run can only
+    finish when that many are run at the same time. Counts the most there at once."""
+
+    def __init__(self, together, finish_last=None):
+        super().__init__()
+        self.meeting, self.lock = threading.Barrier(together, timeout=10), threading.Lock()
+        self.now = self.most = 0
+        self.finish_last, self.others_done = finish_last, threading.Event()
+
+    def stream(self, state, config=None):
+        with self.lock:
+            self.now += 1
+            self.most = max(self.most, self.now)
+        self.meeting.wait()
+        if state["supplier"] == self.finish_last:
+            self.others_done.wait(timeout=10)
+        yield from super().stream(state, config)
+        with self.lock:
+            self.now -= 1
+            if self.now == 1:
+                self.others_done.set()
+
+
+def test_three_suppliers_are_run_at_the_same_time_and_come_back_in_the_order_of_the_csv(run):
+    graph = MeetingGraph(together=3, finish_last="Sandori Foods")
+    response, events, _ = run(THREE_SUPPLIERS, mode="stream", graph=graph)
+    assert graph.most == 3
+    names = ["Sandori Foods", "Second Supplier", "Third Supplier"]
+    for kind in ("reports", "requests", "emails"):
+        assert [d["supplier"] for d in response[kind]] == names
+    assert [d["supplier"] for step, d in events if step == "finish"][-1] == "Sandori Foods"   # the last to finish
+    assert {d["supplier"] for step, d in events if step == "file_ready"} == set(names)
+
+
+@pytest.mark.parametrize("limit, most", [(1, 1), (2, 2), (3, 3)])
+def test_no_more_suppliers_are_run_at_once_than_the_setting_allows(run, monkeypatch, limit, most):
+    monkeypatch.setattr(settings, "suppliers_at_once", limit)
+    graph = MeetingGraph(together=1)
+    real_stream = graph.stream
+
+    def slow(state, config=None):
+        for event in real_stream(state, config):
+            time.sleep(0.02)
+            yield event
+    graph.stream = slow
+    response, _, _ = run(FIVE_SUPPLIERS, graph=graph)
+    assert graph.most == most and len(response["reports"]) == 5
+
+
+def test_suppliers_run_at_once_are_recorded_apart(monkeypatch, output_dirs, tmp_path):
+    """Each supplier's steps, tokens and error in its own entry, the entries in the order of the CSV."""
+    monkeypatch.setattr(run_record, "RUNS_DIR", tmp_path)
+    meeting = threading.Barrier(3, timeout=10)
+
+    def analysis(state):
+        meeting.wait()
+        run_record.note_usage("model", 100 * (1 + NAMES.index(state["supplier"])), 1)
+        meeting.wait()
+        if state["supplier"] == "Second Supplier":
+            raise RuntimeError("model call failed")
+        return {"report_md": f"# Report for {state['supplier']}"}
+
+    class Graph:
+        def stream(self, state, config=None):
+            yield {"analysis": run_record.instrument("analysis", analysis)(state)}
+
+    NAMES = ["Sandori Foods", "Second Supplier", "Third Supplier"]
+    monkeypatch.setattr(pipeline, "purchasing_graph", Graph())
+    response = pipeline._run_pipeline(THREE_SUPPLIERS, "stock.csv", embed_files=True)
+    recorded = json.loads((tmp_path / f"{response.run_id}.json").read_text(encoding="utf-8"))["groups"]
+    assert [g["supplier"] for g in recorded] == NAMES
+    assert [g["status"] for g in recorded] == ["completed", "failed", "completed"]
+    for n, g in enumerate(recorded, 1):
+        assert [step["node"] for step in g["nodes"]] == ["analysis"]
+        assert g["totals"]["tokens"] == {"model": {"input_tokens": 100 * n, "output_tokens": 1}}
 
 
 # ----- what a run returns
@@ -293,10 +379,16 @@ def real_run(case, record, analysis, monkeypatch, output_dirs, stand_in_judge, t
     """Runs the example through the real graph, with the recorded answers in place of the models and
     the given functions of services/agents replaced; returns the response (None when the run ends
     with an error), the text of the quality report saved and the supplier's run record."""
+    # Keep the simulated clock consistent with the recorded analysis.
+    monkeypatch.setattr(settings, "run_date", case["run_date"])
+
     def run_example(**replaced):
         answers = {"run_analysis_agent": lambda *a, **k: (copy.deepcopy(analysis), copy.deepcopy(case["history"])),
                    "run_analysis_rewrite": model_call_failed,
-                   "run_approval_agent": lambda payload: copy.deepcopy(record["outputs"]["approval"]),
+                   "run_approval_agent": lambda payload: {
+                       "purpose": record["outputs"]["approval"]["purpose"],
+                       "justification": [{"heading": "Lead time", "text": "The refit adds four weeks.",
+                                          "source_document_ids": [1]}]},
                    "run_email_draft_agent": lambda payload: record["outputs"]["email_text"],
                    "history_notes": lambda *a: []}
         for name, answer in {**answers, **replaced}.items():
@@ -337,7 +429,7 @@ def test_an_error_with_the_email_leaves_the_report_and_the_request(real_run):
     assert ("Not made because of an error: the supplier email. Run this supplier again, or write it by hand."
             in report_text(response))
     assert "Not made: stopped at the supplier email, on RuntimeError: model call failed" in quality
-    assert "Purchase request cites only documents given (P3)" in quality        # the request's checks kept
+    assert "Purchase request uses valid source document IDs (P3)" in quality        # the request's checks kept
     assert supplier["status"] == "incomplete" and supplier["error"] == "email_draft: RuntimeError: model call failed"
     assert sorted(supplier["outputs"]["files"]) == ["analysis", "evaluation", "pr"]
 
@@ -392,13 +484,66 @@ def test_an_email_made_after_the_rewrite_limit_says_so_with_the_remaining_proble
     assert LIMIT not in report_text(response)                                   # the analysis itself passed
 
 
+def three_drafts(real_run, fails: dict[str, set[str]]):
+    """A run whose email drafts are the keys of fails, in their order; each one fails the checks named
+    with it, and one that names the stock level is stopped by code before the judge."""
+    texts = list(fails)
+
+    class Rewrite:
+        drafts = iter(texts[1:])
+
+        def invoke(self, messages):
+            return next(self.drafts)
+
+    def judge(payload, requests, **kw):
+        checks = {c: {"pass": c not in fails[requests], "detail": "", "note": f"{c} is wrong in: {requests}"}
+                  for c in qc.EMAIL_CHECK_NAMES}
+        return {**qc.verdict(checks), "checks": checks}
+
+    writer = Rewrite()
+    response, quality, supplier = real_run(run_email_draft_agent=lambda payload: texts[0],
+                                           _llm=lambda *a, **k: writer, email_checks=judge)
+    return word_text(io.BytesIO(base64.b64decode(response["emails"][0]["content_base64"]))), quality, supplier
+
+
+@pytest.mark.parametrize("fails, used", [
+    ({"Draft one?": {"E1", "E2"}, "Draft two?": {"E2"}, "Draft three?": {"E1", "E2", "E3"}}, 2),
+    # code found one term, but what else is wrong with that draft was not checked
+    ({"Draft one?": {"E1", "E2"}, "What is our stock level?": set(), "Draft three?": {"E1", "E2", "E3"}}, 1),
+    ({"Draft one?": {"E2", "E5"}, "Draft two?": {"E2"}, "Draft three?": {"E2", "E5"}}, 2),  # fewest warnings
+])
+def test_the_email_is_the_draft_with_the_fewest_problems_once_the_rewrites_are_used_up(real_run, fails, used):
+    email, quality, supplier = three_drafts(real_run, fails)
+    text = list(fails)[used - 1]
+    assert text in email and not any(other in email.split("Dear ")[1] for other in fails if other != text)
+    assert f"This email was {LIMIT} (3 drafts)." in email and f"E2 is wrong in: {text}" in email
+    assert f"(3 drafts; draft {used} used, the one with the fewest problems)" in quality
+    record = supplier["email_validation"]
+    assert record["used_draft"] == used and record["attempts"] == 3 and record["passed"] is False
+    assert [d["email_text"] for d in record["log"]] == list(fails)              # every draft is kept
+
+
+def test_of_email_drafts_with_as_many_problems_the_latest_is_used(real_run):
+    email, quality, supplier = three_drafts(real_run, {"Draft one?": {"E2"}, "Draft two?": {"E1"}, "Draft three?": {"E3"}})
+    assert "Draft three?" in email and supplier["email_validation"]["used_draft"] is None
+    assert "(3 drafts).  " in quality or "(3 drafts)." in quality
+
+
+def test_an_email_code_stopped_every_time_is_still_in_the_quality_report(real_run):
+    drafts = {"What are our stock level and risk level?": set(), "What is our risk level?": set(),
+              "Is our stock level or our internal analysis of use?": set()}
+    email, quality, supplier = three_drafts(real_run, drafts)
+    assert "What is our risk level?" in email and supplier["email_validation"]["used_draft"] == 2
+    assert "still failed after the last rewrite (3 drafts): Found internal terminology: risk level." in quality
+
+
 def test_a_run_stopped_after_the_analysis_checks_keeps_their_results_in_the_quality_report(real_run, monkeypatch):
     monkeypatch.setattr(agents.documents, "render_analysis_report", model_call_failed)
     response, quality, supplier = real_run()
     assert response is None and supplier["status"] == "failed"
     assert "Run stopped: at the analysis report, on RuntimeError: model call failed" in quality
     assert "Result (attempt 1): Ready: all" in quality
-    assert "History not distorted (J1b)" in quality                             # the judge's checks included
+    assert "History findings cite the supporting documents (J1b)" in quality                             # the judge's checks included
     assert "No results: the run stopped before the documents were finished." in quality
 
 
@@ -532,3 +677,102 @@ def test_downloads_and_grouping_need_the_api_key(api):
     assert api.post("/api/group-only", json=body).status_code == 403
     grouped = api.post("/api/group-only", json=body, headers=API_KEY)
     assert grouped.status_code == 200 and grouped.json()["groups"][0]["items"][0]["risk_level"] == "Critical"
+
+
+def request_judge(*failing):
+    """Stands in for the checks on the purchase request: draft n fails the checks in failing[n - 1]
+    (the last entry for every later draft)."""
+    from services.quality_checks import APPROVAL_CHECK_NAMES, verdict
+    drafts = []
+
+    def checks(payload, approval, problems, judge, retries):
+        fails = failing[min(len(drafts), len(failing) - 1)]
+        drafts.append(approval["purpose"])
+        results = {c: {"pass": c not in fails, "detail": f"{c} read", "note": f"{c} is wrong." if c in fails else ""}
+                   for c in APPROVAL_CHECK_NAMES}
+        return {**verdict(results), "checks": results}
+    return checks
+
+
+def request_rewriter(sent):
+    """Stands in for the approval agent's rewrite: a new purpose each time; keeps the feedback sent."""
+    def rewrite(payload, previous, feedback):
+        sent.append(feedback)
+        return {**previous, "purpose": f"Approval is requested, draft {len(sent) + 1}."}
+    return rewrite
+
+
+def test_a_purchase_request_that_fails_a_blocking_check_is_rewritten(real_run):
+    sent = []
+    response, quality, supplier = real_run(approval_checks=request_judge({"P1b"}, set()),
+                                           run_approval_rewrite=request_rewriter(sent))
+    request = word_text(io.BytesIO(base64.b64decode(response["requests"][0]["content_base64"])))
+    [feedback] = sent
+    assert "P1b (Purchase request quotes figures as given): P1b read" in feedback and "P1a" not in feedback
+    assert "Approval is requested, draft 2." in request and "The text of this purchase request was" not in request
+    assert len(supplier["approval_attempts"]) == 2 and supplier["approval_used_attempt"] is None
+    assert supplier["outputs"]["approval"]["purpose"] == "Approval is requested, draft 2."
+    assert "Drafts: 2." in quality
+
+
+def test_a_purchase_request_that_keeps_failing_is_the_draft_with_the_fewest_failures_and_says_so(real_run):
+    sent = []
+    response, quality, supplier = real_run(approval_checks=request_judge({"P1a", "P1b"}, {"P1c"}, {"P1a", "P1b"}),
+                                           run_approval_rewrite=request_rewriter(sent))
+    request = word_text(io.BytesIO(base64.b64decode(response["requests"][0]["content_base64"])))
+    assert len(sent) == 2 and len(supplier["approval_attempts"]) == 3 and supplier["approval_used_attempt"] == 2
+    assert "Approval is requested, draft 2." in request
+    assert f"The text of this purchase request was {LIMIT}." in request and "P1c is wrong." in request
+    assert "P1b is wrong." not in request and "draft 2 used, the one with the fewest blocking failures" in quality
+
+
+def test_a_warning_alone_does_not_rewrite_the_purchase_request(real_run):
+    _, _, supplier = real_run(approval_checks=request_judge({"P2"}), run_approval_rewrite=model_call_failed)
+    assert supplier["status"] == "completed" and len(supplier["approval_attempts"]) == 1
+
+
+def test_only_the_problems_of_the_draft_used_are_reported(real_run):
+    def rewrite(payload, previous, feedback):
+        return {**previous, "justification": [{**previous["justification"][0], "source_document_ids": [1]}]}
+
+    def first_draft(payload):
+        return {"purpose": "Approval is requested.", "justification": [
+            {"heading": "Lead time", "text": "The refit adds four weeks.", "source_document_ids": [99]}]}
+
+    def checks(payload, approval, problems, judge, retries):
+        return request_judge({"P3"} if problems else set())(payload, approval, problems, judge, retries)
+    _, _, supplier = real_run(run_approval_agent=first_draft, run_approval_rewrite=rewrite, approval_checks=checks)
+    assert supplier["approval_attempts"][0]["problems"] and not supplier["approval_attempts"][1]["problems"]
+    assert not [i for i in supplier["document_issues"] if i.startswith("purchase request")]
+
+
+def test_wrong_but_valid_document_reaches_p1c_and_rewrite_replaces_the_document(real_run, monkeypatch):
+    from services import quality_checks as qc
+
+    def first(payload):
+        wrong = 3
+        return {"purpose": "Please approve.", "justification": [
+            {"heading": "Lead time", "text": "The refit adds four weeks.", "source_document_ids": [wrong]}]}
+
+    def judge(spec, prompt, checks, retries=2):
+        verdicts = {key: {"pass": True, "evidence": "ok"} for key in checks}
+        if "P1c" in checks:
+            draft = json.loads(prompt.split("TEXT WRITTEN\n")[1].split("\n\nCHECKS")[0])
+            payload = json.loads(prompt.split("INPUT GIVEN TO THE WRITER\n")[1].split("\n\nTEXT WRITTEN")[0])
+            if draft == first(payload):
+                verdicts["P1c"] = {"pass": False, "evidence": "Wrong source.", "note": "Check the refit notice."}
+        return verdicts
+
+    def rewrite(inputs, previous, feedback):
+        assert "Wrong source." in feedback
+        right = 1
+        return {**previous, "justification": [{**previous["justification"][0], "source_document_ids": [right]}]}
+
+    monkeypatch.setattr(qc, "run_judge", judge)
+    _, _, supplier = real_run(run_approval_agent=first, run_approval_rewrite=rewrite)
+    original, revised = supplier["approval_attempts"]
+    assert original["checks"]["P3"]["pass"] and not original["checks"]["P1c"]["pass"]
+    assert revised["checks"]["P1c"]["pass"] and revised["checks"]["P3"]["pass"]
+    assert "sandori_seaweed_new_listings" in original["pr_md"]
+    assert "sandori_lead_time_notice" in revised["pr_md"]
+    assert "sandori_seaweed_new_listings" not in revised["pr_md"]

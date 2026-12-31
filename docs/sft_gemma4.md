@@ -2,8 +2,9 @@
 
 Korean translation: [below](#한국어).
 
-Whether a self-hosted open-weight model can take `gpt-6.1-sol`'s place as
-the analysis agent: the training data, what one training example is, the training and the result.
+This experiment compared a self-hosted open-weight model with the analysis writer used at the
+time, `gpt-6.1-sol`. The [current selection](model_selection.md) is `gpt-6.2-sol` at medium effort.
+The scores below refer to the original experiment.
 The analysis call receives the most company data (every item's figures and every history
 document), so serving it in-house would keep that data away from model companies.
 
@@ -46,7 +47,7 @@ invented supplier  ->  production preprocessing  ->  gpt-6.1-sol answers  ->  pr
    rows go through the same preprocessing as a real stock CSV, so the risk level, gap, order and
    delivery dates and suggested quantity are what production code would work out. The model is
    given these figures; it does not calculate them.
-3. **Get the answer to copy.** `gpt-6.1-sol`, the production
+3. **Get the answer to copy.** `gpt-6.1-sol`, then the production
    analysis model (medium effort), answers each scenario once with the production prompt
    (`prompts/analysis.md`). This is the answer the open model is trained to reproduce, the
    "teacher" answer.
@@ -221,9 +222,9 @@ but not which one may name the gap.
 
 ## 5. Decision
 
-The analysis agent stays on `gpt-6.1-sol`. Serving was measured as feasible
-(`docs/serving_gemma4_vllm.md`), but the open model, untuned or fine-tuned, falls short on the same
-checks that chose every production model. A possible next step, not tried: train on the base
+The team retained the API writer for that version. [Serving](serving_gemma4_vllm.md) was feasible,
+but the open model fell short on the checks used in this experiment, both before and after tuning.
+One option for future work is to train on the base
 model's own passing outputs with their reasoning (rejection-sampling fine-tuning), aimed at both
 the arithmetic after a change and the field mix-up.
 
@@ -233,8 +234,8 @@ the arithmetic after a change and the field mix-up.
 
 ## Gemma 4 12B 분석 에이전트 파인튜닝
 
-자체 호스팅하는 오픈웨이트 모델이 분석 에이전트 자리에서 `gpt-6.1-sol`을 대신할 수
-있는지 검토한 기록입니다. 학습 데이터, 학습 예시 하나의 구성, 학습, 결과 순으로 적습니다. 분석 호출은
+당시 분석 모델인 `gpt-6.1-sol`을 자체 호스팅 모델로 대체할 수 있는지 검토한 실험입니다.
+아래 수치의 비교 기준은 당시 모델입니다. [현재 분석 모델](model_selection.md)은 `gpt-6.2-sol`(medium)입니다. 분석 호출은
 회사 데이터를 가장 많이 받습니다(모든 품목의 수치와 모든 이력 문서). 사내에서 서빙하면 이 데이터를
 모델 회사에 보내지 않아도 됩니다.
 
@@ -273,7 +274,7 @@ Ministral은 변경한 수치를 거의 전부 틀렸습니다.
 2. **운영 입력으로 바꾸기.** 재고 행을 실제 재고 CSV와 같은
    전처리에 통과시킵니다. 그래서 위험도, 재고 공백, 발주일과 입고일, 권장 수량이 운영 코드가 계산하는
    값과 같습니다. 모델은 이 수치를 받기만 하고 직접 계산하지 않습니다.
-3. **따라 배울 답 받기.** 운영 분석 모델인 `gpt-6.1-sol`(medium
+3. **따라 배울 답 받기.** 당시 운영 분석 모델인 `gpt-6.1-sol`(medium
    effort)이 운영 프롬프트(`prompts/analysis.md`)로 시나리오마다 한 번 답합니다. 오픈 모델이 그대로
    재현하도록 학습할 답, 즉 "교사" 답변입니다.
 4. **좋은 답만 남기기.** 모든 답변을 운영 검사로 채점합니다. 코드 검사 C1~C10, 그다음 judge
@@ -443,7 +444,7 @@ QLoRA(베이스 4비트, 언어 모델의 어텐션·MLP 레이어에 LoRA rank 
 
 ### 5. 결정
 
-분석 에이전트는 `gpt-6.1-sol`을 유지합니다. 서빙은 가능한 것으로 측정됐지만
-(`docs/serving_gemma4_vllm.md`), 오픈 모델은 튜닝 전이든 후든 모든 운영 모델을 고른 바로 그 검사에서
-기준에 못 미칩니다. 시도하지 않은 다음 단계: 베이스 모델이 직접 낸 통과 답변을 추론 과정과 함께 학습하는
-방법(rejection-sampling fine-tuning). 변경 후 계산과 필드 혼동을 함께 겨냥합니다.
+이 실험에서는 API 모델을 유지했습니다. [자체 서빙](serving_gemma4_vllm.md)은 가능했지만
+오픈 모델은 튜닝 전후 모두 당시 평가 기준에서 기대에 못 미쳤습니다.
+후속 실험으로는 베이스 모델이 직접 낸 통과 답변을 추론 과정과 함께 학습하는
+방법(rejection-sampling fine-tuning)을 검토할 수 있습니다. 변경 후 계산 오류와 필드 혼동을 함께 줄이는 것이 목표입니다.

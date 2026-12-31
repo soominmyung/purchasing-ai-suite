@@ -33,7 +33,8 @@ from services.prompts import PROMPT_VERSION, prompt_hashes
 RUNS_DIR = Path(__file__).resolve().parent.parent / settings.run_records_dir
 
 # The node list of the supplier group being run, and the entry of the node running now.
-# Set per group by RunRecord; read by the node wrapper and by the judge (note_usage).
+# Set per group by RunRecord; read by the node wrapper and by the judge (note_usage). Suppliers run
+# at the same time, each in a context of its own (routers/pipeline.py), so each sees only its own.
 _group_nodes: contextvars.ContextVar[list | None] = contextvars.ContextVar("group_nodes", default=None)
 _current_node: contextvars.ContextVar[dict | None] = contextvars.ContextVar("current_node", default=None)
 
@@ -145,6 +146,7 @@ class RunRecord:
                                    "snapshot_warnings": first.get(warnings_key) or []})
 
     def start_group(self, group: dict) -> dict:
+        """The supplier's entry, its nodes collected from here on in the context this is called in."""
         entry = {
             "supplier": group["supplier"],
             "risk_level": group.get("risk_level"),
@@ -155,11 +157,10 @@ class RunRecord:
             "error": None,
         }
         self.data["groups"].append(entry)
-        self._token = _group_nodes.set(entry["nodes"])
+        _group_nodes.set(entry["nodes"])
         return entry
 
     def finish_group(self, entry: dict, final_state: dict, files: dict[str, str], error: Exception | None = None) -> None:
-        _group_nodes.reset(self._token)
         log = final_state.get("validation_log") or []
         not_made = final_state.get("failed_documents") or []
         entry.update({
@@ -183,12 +184,15 @@ class RunRecord:
             "document_issues": final_state.get("document_issues") or [],
             "evaluation": final_state.get("evaluation_result"),
             "approval_check": final_state.get("approval_check"),
+            "approval_attempts": final_state.get("approval_attempts") or [],
+            "approval_used_attempt": final_state.get("approval_used_attempt"),
             "email_check": final_state.get("email_check"),
             "analysis_attempts": final_state.get("analysis_attempts") or [],
             "analysis_used_attempt": final_state.get("analysis_used_attempt"),
             "email_validation": {
                 "attempts": final_state.get("iteration_count", 0),
                 "passed": bool(final_state.get("is_valid_email")),
+                "used_draft": final_state.get("email_used_draft"),
                 "log": log,
             },
             "totals": _totals(entry["nodes"]),
@@ -268,10 +272,11 @@ def _append_stats(data: dict) -> None:
                 checks.append({**base, "supplier": g.get("supplier"), "stage": "analysis", "attempt": a.get("attempt"),
                                "check": cid, "severity": v.get("severity") or SEVERITY.get(cid, BLOCKING),
                                "result": _result(v)})
-        for cid, v in (pr.get("checks") or {}).items():
-            checks.append({**base, "supplier": g.get("supplier"), "stage": "purchase_request", "attempt": 1,
-                           "check": cid, "severity": v.get("severity") or SEVERITY.get(cid, BLOCKING),
-                           "result": _result(v)})
+        for a in g.get("approval_attempts") or []:
+            for cid, v in (a.get("checks") or {}).items():
+                checks.append({**base, "supplier": g.get("supplier"), "stage": "purchase_request",
+                               "attempt": a.get("attempt"), "check": cid,
+                               "severity": v.get("severity") or SEVERITY.get(cid, BLOCKING), "result": _result(v)})
         for cid, v in ((g.get("email_check") or {}).get("checks") or {}).items():
             checks.append({**base, "supplier": g.get("supplier"), "stage": "email", "attempt": 1,
                            "check": cid, "severity": v.get("severity") or SEVERITY.get(cid, BLOCKING),

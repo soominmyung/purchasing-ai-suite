@@ -4,13 +4,15 @@ email. Generated files can be returned base64-encoded in the response or the str
 that do not fetch them from the server.
 """
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from datetime import date
 import base64
 import json
 import queue
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile, Depends
 from fastapi.responses import StreamingResponse
@@ -35,6 +37,7 @@ from services.documents import render_not_completed
 from services.item_grouping import group_by_supplier_and_recommend, screen_rows
 from services.agents import (
     agents_used,
+    missing_model_keys,
     merge_update,
     purchasing_graph,
     stopped_evaluation,
@@ -75,7 +78,9 @@ def _run_pipeline_inner(
 ) -> RunPipelineResponse:
     """Run the pipeline on the content and file name of a CSV, calling progress_callback(step, detail).
     When streaming (progress_callback given) or with embed_files=True, the .docx files are built in
-    memory and returned base64-encoded instead of being saved to disk. An error with one supplier
+    memory and returned base64-encoded instead of being saved to disk. Up to
+    settings.suppliers_at_once suppliers are run at the same time, so progress of several comes
+    interleaved; the response keeps the order of the CSV. An error with one supplier
     leaves the others to be run, and one with the purchase request or the email leaves the
     supplier's other documents: the response names what is missing in failures, and the buyer is
     told in the files themselves (a notice in place of the supplier's drafts, or a line at the top
@@ -101,65 +106,84 @@ def _run_pipeline_inner(
     record.set_snapshot(rows, (SNAPSHOT_DATE_KEY, SNAPSHOT_SOURCE_KEY, SNAPSHOT_WARNINGS_KEY))
     _require_fresh_snapshot(rows[0][SNAPSHOT_DATE_KEY])
     progress("item_grouping", {})
-    groups = group_by_supplier_and_recommend(rows)
+    groups = group_by_supplier_and_recommend(rows, planning_date=run_date().isoformat())
     if not groups:
         _, excluded = screen_rows(rows)
         reasons = " ".join(e["line"] for e in excluded[:10])
         raise HTTPException(status_code=400, detail=f"No row could be analysed. {reasons}")
     progress("item_grouping_done", {"count": len(groups)})
 
-    # What the response carries for every supplier, by kind of document
-    outputs: dict[str, list[dict[str, Any]]] = {"analysis": [], "pr": [], "email_draft": [], "evaluation": []}
     # Each supplier's name as it appears in its file names, no two the same
     name_parts = unique_name_parts([g["supplier"] for g in groups])
-    failures: list[dict[str, Any]] = []
-    errors: list[Exception] = []  # of the suppliers that failed as a whole
-    stopped: list[tuple[dict[str, Any], dict[str, str]]] = []  # those suppliers, with their files as recorded
-    for group in groups:
-        entry = record.start_group(group)
-        # Filled in as the run goes, so that a run that fails part-way is recorded with what it reached
-        final_state: dict[str, Any] = {}
-        files: dict[str, str] = {}
-        # Added to outputs once all are made, so that a supplier named in failures has none in the response
-        made: dict[str, list[dict[str, Any]]] = {kind: [] for kind in outputs}
-        try:
-            _run_graph(group, record.run_id, progress, final_state)
-            _add_documents(group, name_parts[group["supplier"]], record.run_id, progress, in_memory,
-                           final_state, files, made)
-        except Exception as e:
-            _save_stopped_evaluation(group, name_parts[group["supplier"]], record.run_id, final_state, files, e)
-            record.finish_group(entry, final_state, files, error=e)
-            errors.append(e)
-            stopped.append((group, files))
-            failures.append({"supplier": group["supplier"], "document": None, "error": f"{type(e).__name__}: {e}"})
-            progress("supplier_failed", failures[-1])
-            continue
-        record.finish_group(entry, final_state, files)
-        for kind, documents in made.items():
-            outputs[kind] += documents
-        for missing in final_state.get("failed_documents") or []:
-            failures.append({"supplier": group["supplier"], "document": missing["document"], "error": missing["error"]})
-            progress("document_failed", failures[-1])
-    if len(errors) == len(groups):
-        raise errors[0]
+    with ThreadPoolExecutor(max_workers=max(1, settings.suppliers_at_once)) as pool:
+        runs = []
+        for group in groups:
+            # A copy of this context for each supplier: the run record collects its nodes in its own
+            # entry, started here so that the entries are in the order of the CSV, and its LangSmith
+            # trace stays under this run's
+            context = contextvars.copy_context()
+            entry = context.run(record.start_group, group)
+            runs.append(pool.submit(context.run, _run_supplier, group, name_parts[group["supplier"]], record,
+                                    entry, progress, in_memory))
+        results = [run.result() for run in runs]
+    if all(r.error for r in results):
+        raise results[0].error
     notices: dict[str, list[dict[str, Any]]] = {"not_completed": []}
-    for group, files in stopped:
-        _add_file("not_completed", render_not_completed(group["supplier"], group["snapshot_date"], group["items"],
-                                                        record.run_id),
-                  "markdown", group, name_parts[group["supplier"]], record.run_id, progress, in_memory, files, notices)
+    for group, r in zip(groups, results):
+        if r.error:
+            _add_file("not_completed", render_not_completed(group["supplier"], group["snapshot_date"], group["items"],
+                                                            record.run_id),
+                      "markdown", group, name_parts[group["supplier"]], record.run_id, progress, in_memory, r.files,
+                      notices)
+
+    def made(kind: str) -> list[dict[str, Any]]:
+        return [document for r in results for document in r.made[kind]]
 
     response = RunPipelineResponse(
         groups=groups,
-        reports=notices["not_completed"] + outputs["analysis"],
-        requests=outputs["pr"],
-        emails=outputs["email_draft"],
-        evaluations=outputs["evaluation"],
-        failures=failures,
+        reports=notices["not_completed"] + made("analysis"),
+        requests=made("pr"),
+        emails=made("email_draft"),
+        evaluations=made("evaluation"),
+        failures=[f for r in results for f in r.failures],
         run_id=record.run_id,
     )
     if stream_mode:
         progress("complete", {"result": response.model_dump()})
     return response
+
+
+class SupplierResult(NamedTuple):
+    made: dict[str, list[dict[str, Any]]]  # for the response, by kind of document; none when error is set
+    files: dict[str, str]                  # the file names, for the run record
+    failures: list[dict[str, Any]]         # what could not be made, as the response names it
+    error: Exception | None                # what stopped the supplier as a whole
+
+
+def _run_supplier(group: dict[str, Any], name_part: str, record: RunRecord, entry: dict[str, Any],
+                  progress: Callable[..., None], in_memory: bool) -> SupplierResult:
+    """One supplier from its items to its documents, and its entry in the run record. An error is
+    returned, not raised: the other suppliers are run all the same."""
+    supplier = group["supplier"]
+    # Filled in as the run goes, so that a run that fails part-way is recorded with what it reached
+    final_state: dict[str, Any] = {}
+    files: dict[str, str] = {}
+    made: dict[str, list[dict[str, Any]]] = {kind: [] for kind in ("analysis", "pr", "email_draft", "evaluation")}
+    try:
+        _run_graph(group, record.run_id, progress, final_state)
+        _add_documents(group, name_part, record.run_id, progress, in_memory, final_state, files, made)
+    except Exception as e:
+        _save_stopped_evaluation(group, name_part, record.run_id, final_state, files, e)
+        record.finish_group(entry, final_state, files, error=e)
+        failure = {"supplier": supplier, "document": None, "error": f"{type(e).__name__}: {e}"}
+        progress("supplier_failed", failure)
+        return SupplierResult({kind: [] for kind in made}, files, [failure], e)
+    record.finish_group(entry, final_state, files)
+    failures = [{"supplier": supplier, "document": missing["document"], "error": missing["error"]}
+                for missing in final_state.get("failed_documents") or []]
+    for failure in failures:
+        progress("document_failed", failure)
+    return SupplierResult(made, files, failures, None)
 
 
 def _run_graph(group: dict[str, Any], run_id: str, progress: Callable[..., None], final_state: dict[str, Any]) -> None:
@@ -234,7 +258,7 @@ def _add_file(
         "filename": files[kind], "saved_path": saved_path, "content_base64": b64,
     })
     if in_memory:
-        progress("file_ready", {"filename": files[kind], "content_base64": b64})
+        progress("file_ready", {"supplier": group["supplier"], "filename": files[kind], "content_base64": b64})
     return reason
 
 
@@ -277,7 +301,7 @@ def _add_documents(
             "filename": evaluation_name, "saved_path": "" if in_memory else evaluation_saved_path,
             "content_base64": b64,
         })
-        progress("file_ready", {"filename": evaluation_name, "content_base64": b64})
+        progress("file_ready", {"supplier": supplier, "filename": evaluation_name, "content_base64": b64})
 
     add_draft("analysis", final_state.get("report_md", ""), "markdown")
 
@@ -332,6 +356,12 @@ def _require_fresh_snapshot(snapshot_date: str) -> None:
         )
 
 
+def _require_model_keys() -> None:
+    missing = missing_model_keys()
+    if missing:
+        raise HTTPException(status_code=500, detail=f"{', '.join(missing)} not configured")
+
+
 @router.post("/run", response_model=RunPipelineResponse, dependencies=[Depends(verify_api_access)])
 async def run_pipeline_upload(request: Request, file: UploadFile = File(..., description="Stock CSV")):
     """
@@ -340,8 +370,7 @@ async def run_pipeline_upload(request: Request, file: UploadFile = File(..., des
     base64-encoded in the JSON response, not saved on the server; the evaluation report is saved
     on the server in any case.
     """
-    if not settings.openai_api_key:
-        raise HTTPException(status_code=500, detail="OPENAI_API_KEY not configured")
+    _require_model_keys()
 
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="CSV file required. Upload a .csv file.")
@@ -400,10 +429,10 @@ async def run_pipeline_stream(request: Request, file: UploadFile = File(..., des
     finish (analysis, evaluation, rewrite, documents, finish), file_ready for each draft, or
     nothing_to_request when every item is Low, document_failed when an error kept its purchase
     request or email from being made, or supplier_failed when its run stopped on an error; complete
-    at the end, or error when no supplier could be finished.
+    at the end, or error when no supplier could be finished. Several suppliers run at the same time
+    and their events come interleaved, each with the supplier's name.
     """
-    if not settings.openai_api_key:
-        raise HTTPException(status_code=500, detail="OPENAI_API_KEY not configured")
+    _require_model_keys()
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="CSV file required.")
     content = await file.read()
@@ -429,8 +458,7 @@ def run_pipeline_json(req: RunPipelineRequest, request: Request):
     Run the pipeline on CSV content and a file name sent as JSON (for scripts). To upload a file,
     use POST /api/run.
     """
-    if not settings.openai_api_key:
-        raise HTTPException(status_code=500, detail="OPENAI_API_KEY not configured")
+    _require_model_keys()
 
     return _run_pipeline(req.csv_content, req.csv_filename or "", ip=client_ip(request))
 
@@ -447,7 +475,7 @@ def run_group_only(req: RunPipelineRequest):
         raise HTTPException(status_code=400, detail=str(e))
     if not rows:
         raise HTTPException(status_code=400, detail="No valid CSV rows.")
-    groups = group_by_supplier_and_recommend(rows)
+    groups = group_by_supplier_and_recommend(rows, planning_date=run_date().isoformat())
     return {"groups": groups}
 
 

@@ -23,10 +23,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.update({
     "LANGCHAIN_TRACING_V2": "false", "LANGSMITH_TRACING": "false",
     "API_ACCESS_TOKEN": "test-key", "RUN_DATE": "",
+    "OPENAI_API_KEY": "test-openai", "ANTHROPIC_API_KEY": "test-anthropic",
+    "JUDGE_MODEL": "claude-haiku-5-5", "JUDGE_EFFORT": "medium",
     "DELIVER_EVALUATION_REPORT": "false", "TRUST_FORWARDED_FOR": "false",
 })
 
-EXAMPLE_RUN = ROOT / "dev/runs/2026-12-01_192225_sandori-foods-sample"
+EXAMPLE_RUN = ROOT / "dev/runs/2026-12-31_113647_sandori-current"
 API_KEY = {"X-API-Key": "test-key"}
 
 
@@ -81,12 +83,13 @@ def group(case) -> dict:
     """The example's supplier with its items, as code works them out from the stock CSV."""
     from services.item_grouping import group_by_supplier_and_recommend
     from utils.csv_utils import parse_csv_rows
-    return group_by_supplier_and_recommend(parse_csv_rows(case["csv"], "sandori_foods.csv"))[0]
+    return group_by_supplier_and_recommend(parse_csv_rows(case["csv"], "sandori_foods.csv"),
+                                           planning_date=case["run_date"])[0]
 
 
 @pytest.fixture
 def analysis(record) -> dict:
-    """The analysis the model wrote in the recorded run (a copy, so that a test can alter it)."""
+    """Each test may change the draft without changing the shared record."""
     return copy.deepcopy(record["outputs"]["analysis"])
 
 

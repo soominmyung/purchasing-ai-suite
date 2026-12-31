@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from config import settings  # noqa: E402
+from config import run_date, settings  # noqa: E402
 from services import documents, run_record  # noqa: E402
 from services.agents import (  # noqa: E402
     AGENT_EFFORT, AGENT_MODELS, agents_used, merge_update, purchasing_graph, run_email_draft_agent,
@@ -62,7 +62,8 @@ def new_folder(label: str) -> Path:
 
 def load_case(path: Path) -> tuple[dict, dict]:
     case = json.loads(path.read_text(encoding="utf-8"))
-    group = group_by_supplier_and_recommend(parse_csv_rows(case["csv"], f"{case['name']}.csv"))[0]
+    group = group_by_supplier_and_recommend(parse_csv_rows(case["csv"], f"{case['name']}.csv"),
+                                               planning_date=case.get("run_date") or run_date().isoformat())[0]
     return case, group
 
 
@@ -125,7 +126,7 @@ def main() -> None:
     ap.add_argument("--email-only", type=int, default=0, metavar="N")
     ap.add_argument("--from", dest="earlier", type=Path, help="run folder whose analysis the email uses")
     ap.add_argument("--analysis-model", help="analysis agent's model for this run (its rewrites too), "
-                                             "e.g. gpt-6.1-sol or claude-sonnet-5-5")
+                                             "e.g. gpt-6.2-sol or claude-sonnet-5-6")
     ap.add_argument("--analysis-effort", help="analysis agent's reasoning effort (low, medium, high, ...; "
                                               "'default' leaves it to the API)")
     args = ap.parse_args()

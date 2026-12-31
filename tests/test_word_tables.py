@@ -27,7 +27,7 @@ CHECKS = [
 ITEMS = [
     ["Item", "Code", "Risk", "Weeks to stockout", "Lead time", "Quantity", "Order by", "Deliver by"],
     ["Sandori Gochujang 1kg", "610002", "==High → [[red]]**Critical**[[/red]]==", "20", "==18 → 22 weeks==", "2,600",
-     "==2025-04-19 → 2025-04-05∗==", "2025-08-23"],
+     "==2025-04-19 → 2025-04-05==\n[[red]](overdue)\n2-week gap[[/red]]", "2025-08-23"],
     ["Sandori Seasoned Seaweed 40g", "610003", "High", "24", "==18 → 22 weeks==", "==2,600 → 3,250==",
      "==2025-05-17 → 2025-04-19==", "2025-09-20"],
 ]
@@ -41,6 +41,7 @@ APPROVAL = [
 
 def as_markdown(rows):
     lines = ["| " + " | ".join(row) + " |" for row in rows]
+    lines = [line.replace("\n", "<br>") for line in lines]  # a line break inside a cell
     return "\n".join([lines[0], "| " + " | ".join("---" for _ in rows[0]) + " |", *lines[1:]]) + "\n"
 
 
@@ -84,11 +85,24 @@ def test_a_date_is_never_given_less_than_its_width():
 def test_a_change_that_does_not_fit_on_one_line_breaks_after_its_arrow():
     table = table_of(ITEMS)
     order_by = table.rows[1].cells[6]
-    assert order_by.text == "2025-04-19 →\n2025-04-05∗"
+    assert order_by.text == "2025-04-19 →\n2025-04-05\n(overdue)\n2-week gap"
     assert "w:br" in order_by._tc.xml
     assert table.rows[1].cells[7].text == "2025-08-23"  # a single date is left alone
     # with only two columns the same change has room, and stays on one line
-    assert table_of([["Item", "Order by"], ITEMS[1][::6]]).rows[1].cells[1].text == "2025-04-19 → 2025-04-05∗"
+    assert table_of([["Item", "Order by"], ITEMS[1][::6]]).rows[1].cells[1].text == (
+        "2025-04-19 → 2025-04-05\n(overdue)\n2-week gap")
+
+
+def test_the_lines_of_a_cell_are_measured_one_by_one():
+    cell = "2025-04-19 → 2025-04-05\n(overdue)\n2-week gap"
+    assert _text_width(cell) == _text_width("2025-04-19 → 2025-04-05")
+    assert docx_utils._unbroken(cell) == ["2025-04-19 →", "2025-04-05", "(overdue)", "2-week", "gap"]
+
+
+def test_a_line_break_in_a_cell_becomes_a_space_outside_word():
+    row = "| ==2025-04-05==<br>[[red]](overdue)<br>12-week gap[[/red]] |"
+    assert docx_utils.markdown_for_web(row) == "| **2025-04-05** (overdue) 12-week gap |"
+    assert "2025-04-05 [red] (overdue) 12-week gap" in docx_utils.markdown_to_text_bytes(row).decode("utf-8-sig")
 
 
 def test_a_sentence_with_an_arrow_in_it_is_not_treated_as_a_change():
@@ -167,3 +181,25 @@ def test_the_approval_block_stays_on_one_page_with_its_heading():
     assert heading.style.paragraph_format.keep_with_next and blank.text == ""
     assert blank.paragraph_format.keep_with_next                                # the empty line under the heading
     assert document.paragraphs[1].paragraph_format.keep_with_next is None       # an empty line under text is free
+
+
+DOCS = [
+    ["#", "File", "Date", "About"],
+    ["1", "2026-08-24_production_stop_notice.txt", "2026-08-24", "Eunbitgol Foods (supplier-wide)"],
+    ["2", "2026-08-13_galbi_marinade_500g_and_cinnamon_ginger_punch_500ml_12_pack_call_notes.txt", "2026-08-13",
+     "Eunbitgol Foods — Eunbitgol Galbi Marinade 500g, Eunbitgol Cinnamon Ginger Punch 500ml 12-pack"],
+]
+
+
+def test_the_documents_table_is_the_one_the_documents_are_listed_in():
+    from services import documents
+    header = documents._docs_table([])[0]
+    assert [cell.strip() for cell in header.strip("|").split("|")] == docx_utils.DOCS_TABLE_HEADER
+
+
+def test_in_the_documents_table_a_long_file_name_takes_no_room_from_the_date_or_about():
+    number, name, date, about = (cell.width.pt for cell in table_of(DOCS).rows[1].cells)
+    assert date - 2 * CELL_PADDING_PT > _text_width("2026-08-13") - 0.1  # the date on one line (Word keeps twentieths of a point)
+    assert about == pytest.approx(docx_utils.DOCS_ABOUT_WIDTH / Pt(1), abs=0.1)
+    assert number + name + date + about == pytest.approx(TEXT_WIDTH_PT, abs=0.5)
+    assert name - 2 * CELL_PADDING_PT < _text_width(DOCS[2][1])  # the longest name runs onto a second line

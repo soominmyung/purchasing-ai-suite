@@ -155,7 +155,27 @@ def expected_stockout_weeks(wks_to_oos_raw: Any) -> float | None:
     return round(max(0.0, TOTAL_LEAD_WEEKS - wks), 1)
 
 
-def build_recommendations_for_item(snapshot_date_str: str, wks_to_oos_raw: Any) -> dict[str, Any]:
+def planning_fields(items: list[dict]) -> dict[str, str]:
+    """Keep historical evaluations without an explicit run date reproducible."""
+    return {"planning_date": items[0]["planning_date"]} if items and items[0].get("planning_date") else {}
+
+
+def remaining_cover(item: dict) -> float | None:
+    """Cover from the order date floor. Original stock weeks remain the demand denominator."""
+    days = item.get("days_to_stockout")
+    return max(0, days) / 7 if days is not None else item.get("wks_to_oos")
+
+
+def projected_gap(item: dict, lead: float) -> float | None:
+    days = item.get("days_to_stockout")
+    if days is not None:
+        return round(max(0, round(lead * 7) - days) / 7, 1)
+    wks = item.get("wks_to_oos")
+    return round(max(0.0, lead - wks), 1) if isinstance(wks, (float, int)) else None
+
+
+def build_recommendations_for_item(snapshot_date_str: str, wks_to_oos_raw: Any,
+                                   *, planning_date: str | None = None) -> dict[str, Any]:
     """
     Per-item recommended PO date, delivery date, and timing labels.
     Without a valid WksToOOS nothing is calculated: every field is "N/A" rather than a
@@ -171,18 +191,19 @@ def build_recommendations_for_item(snapshot_date_str: str, wks_to_oos_raw: Any) 
         }
     snapshot_date = _parse_date(snapshot_date_str)
 
+    today = max(snapshot_date, _parse_date(planning_date)) if planning_date else snapshot_date
+
     # Last day available stock can sustain = latest required delivery date
     latest_delivery_date = _add_days(snapshot_date, int(wks * 7))
     # Subtract lead time from that date = PO deadline
     latest_po_date = _add_days(latest_delivery_date, -TOTAL_LEAD_WEEKS * 7)
-    overdue = latest_po_date < snapshot_date
-    if overdue:
-        latest_po_date = snapshot_date
-
-    weeks_until_po = (latest_po_date - snapshot_date).total_seconds() / (7 * 24 * 3600)
-    weeks_until_delivery = (latest_delivery_date - snapshot_date).total_seconds() / (7 * 24 * 3600)
+    overdue = latest_po_date < today
+    latest_po_date = max(latest_po_date, today)
+    weeks_until_po = (latest_po_date - today).days / 7
+    weeks_until_delivery = (latest_delivery_date - today).days / 7
 
     return {
+        **({"days_to_stockout": (latest_delivery_date - today).days} if planning_date else {}),
         "recommended_latest_po_date": _format_date(latest_po_date),
         "recommended_latest_delivery_date": _format_date(latest_delivery_date),
         "recommended_latest_po_timing": "overdue" if overdue else _build_timing_label_from_weeks(weeks_until_po),
@@ -226,17 +247,20 @@ def _system_notes(wks: float | None, issues: list[dict], gap: float | None) -> l
 
 
 def build_item(snapshot_date: str, item_code: Any, item_name: Any,
-               available_stock_raw: Any, wks_to_oos_raw: Any) -> dict[str, Any]:
+               available_stock_raw: Any, wks_to_oos_raw: Any, *, planning_date: str | None = None) -> dict[str, Any]:
     """One item in the shape the agents receive."""
     stock, stock_issue = parse_figure(available_stock_raw, "AvailableStock", MAX_PLAUSIBLE_STOCK)
     wks, wks_issue = _parse_wks(wks_to_oos_raw)
     issues = [i for i in (stock_issue, wks_issue) if i]
-    rec = build_recommendations_for_item(snapshot_date, wks_to_oos_raw)
-    gap = expected_stockout_weeks(wks_to_oos_raw)
+    rec = build_recommendations_for_item(snapshot_date, wks_to_oos_raw, planning_date=planning_date)
+    if planning_date:
+        rec["planning_date"] = max(snapshot_date, planning_date)
+    source = {**rec, "wks_to_oos": wks}
+    gap = projected_gap(source, TOTAL_LEAD_WEEKS)
     return {
         "item_code": str(item_code),
         "item_name": str(item_name),
-        "risk_level": risk_level_from_weeks(wks_to_oos_raw),
+        "risk_level": risk_level_from_weeks(remaining_cover(source)),
         "available_stock": stock,
         "wks_to_oos": wks,
         "expected_stockout_weeks": gap,
@@ -370,7 +394,7 @@ def data_issue_lines(items: list[dict[str, Any]], snapshot_warnings: list[str] |
 
 
 def group_by_supplier_and_recommend(
-    csv_rows: list[dict[str, Any]],
+    csv_rows: list[dict[str, Any]], *, planning_date: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Groups CSV rows by supplier and attaches
@@ -380,7 +404,8 @@ def group_by_supplier_and_recommend(
     kept, excluded = screen_rows(csv_rows)
 
     for r in kept:
-        item_obj = build_item(r["snapshot_date"], r["item_code"], r["item_name"], r["stock_raw"], r["wks_raw"])
+        item_obj = build_item(r["snapshot_date"], r["item_code"], r["item_name"], r["stock_raw"], r["wks_raw"],
+                              planning_date=planning_date)
         if r["supplier"] not in groups:
             groups[r["supplier"]] = {
                 "snapshot_date": r["snapshot_date"],

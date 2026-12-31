@@ -1,2 +1,2 @@
 
-STRICT: Ensure no internal analysis terminology or stock levels are leaked.
+Keep the buyer's stock levels and internal reasoning private.

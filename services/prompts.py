@@ -35,12 +35,31 @@ def prompt_texts() -> dict[str, str]:
     return dict(sorted(_loaded.items()))
 
 
+def _shared_section(prompt: str, start: str, end: str) -> str:
+    """Read a writer policy verbatim for its judge, excluding the next section."""
+    lines = prompt.splitlines(keepends=True)
+    headings = [line.strip() for line in lines]
+    if any(headings.count(h) != 1 for h in (start, end)):
+        raise ValueError(f"Expected one {start} section ending at {end}")
+    section = lines[headings.index(start):headings.index(end)]
+    if not any(line.strip() for line in section[1:]):
+        raise ValueError(f"Missing content between {start} and {end}")
+    return "".join(section).rstrip()
+
+
+def _purchasing_rules(prompt: str) -> str:
+    return _shared_section(prompt, "PURCHASING RULES", "HISTORY")
+
+
 ANALYSIS_AGENT_SYSTEM = load_prompt("analysis")
+ANALYSIS_PURCHASING_RULES = _purchasing_rules(ANALYSIS_AGENT_SYSTEM)
 # Sent back with the failures when the analysis fails a blocking check ({failures}).
 ANALYSIS_REVISION_REQUEST = load_prompt("analysis_revision_request")
 # The reports are assembled in code; one agent writes the purchase request's narrative.
 APPROVAL_AGENT_SYSTEM = load_prompt("approval_request")
+APPROVAL_SCOPE = _shared_section(APPROVAL_AGENT_SYSTEM, "APPROVAL SCOPE", "WRITING RULES")
 EMAIL_DRAFT_AGENT_SYSTEM = load_prompt("email_draft")
+EMAIL_SCOPE = _shared_section(EMAIL_DRAFT_AGENT_SYSTEM, "ENQUIRY SCOPE", "WRITING RULES")
 # Email rewrite: {feedback} is filled in by services/agents.py.
 EMAIL_REVISION_SYSTEM_SUFFIX = load_prompt("email_revision_system_suffix")
 EMAIL_REVISION_REQUEST_TEMPLATE = load_prompt("email_revision_request")

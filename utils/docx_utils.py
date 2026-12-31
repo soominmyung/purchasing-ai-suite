@@ -81,12 +81,13 @@ def _is_separator_row(line: str) -> bool:
 
 
 def _parse_table_row(line: str) -> list[str]:
-    """Split a table row into cell strings (strip each)."""
+    """Split a table row into cell strings (strip each). A <br> in a cell becomes a newline, which
+    _add_runs writes as a line break."""
     s = line.strip()
     if not s.startswith("|") or not s.endswith("|"):
         return []
     parts = s[1:-1].split("|")
-    return [p.strip() for p in parts]
+    return [p.strip().replace("<br>", "\n") for p in parts]
 
 
 # Inline marks, in paragraphs, headings and table cells: **bold**, *italic*, ==highlight==
@@ -125,21 +126,21 @@ def _add_runs(paragraph, text: str, bold: bool = False, size: float | None = Non
 
 
 def markdown_for_web(text: str) -> str:
-    """Markdown for the web page: red and highlight are docx-only, so they are dropped and
-    the highlighted values shown in bold."""
-    text = re.sub(r"\[\[/?red\]\]", "", text or "")
+    """Markdown for the web page: red, highlight and line breaks in table cells are docx-only, so
+    red is dropped, the highlighted values shown in bold and a cell's lines put on one."""
+    text = re.sub(r"\[\[/?red\]\]", "", text or "").replace("<br>", " ")
     return re.sub(r"==(.+?)==", r"**\1**", text)
 
 
 NOT_WORD_NOTE = ("This document could not be converted to Word, so it is sent as plain text. "
-                 "The wording is complete; only the layout is missing. What would be red in Word, to be "
-                 "deleted before use, starts with [red].")
+                 "The wording is complete; only the layout is missing. What would be red in Word "
+                 "starts with [red].")
 
 
 def markdown_to_text_bytes(content: str) -> bytes:
     """A document as a plain text file, for when it cannot be made into a Word file: NOT_WORD_NOTE,
-    then the text without its markup. Red text keeps a mark, as the drafts ask the buyer to delete
-    everything in red; its end is marked too when other text follows on the line. Written as
+    then the text without its markup. Red text keeps a mark, which shows the note to delete and the
+    warnings; its end is marked too when other text follows on the line. Written as
     Windows reads it in any language (UTF-8 with a byte order mark, CRLF)."""
     content = re.sub(r"\[\[/red\]\](?=[ \t]*$)", "", content or "", flags=re.MULTILINE)
     content = content.replace("[[red]]", "[red] ").replace("[[/red]]", " [/red]")
@@ -159,15 +160,21 @@ CELL_PADDING_PT = 5.4    # Word's left and right margin inside a cell (0.19 cm)
 LINE_FILL = 0.85         # how full a wrapped line of words is on average
 TIDY = 0.2               # what a line saved inside a cell is worth, against a line off the row's height
 SIGNING_ROW_HEIGHT = Mm(15)  # a row that is signed by hand: about three lines of the body text
+# The table of history documents (services/documents._docs_table) has set widths, not widths that
+# follow what it holds: a file name has no spaces, and the longest would push the other columns
+# narrower than a date. The date stays on one line, "About" is DOCS_ABOUT_WIDTH wide, and the file
+# name takes the room left, where a long one runs onto a second line.
+DOCS_TABLE_HEADER = ["#", "File", "Date", "About"]
+DOCS_ABOUT_WIDTH = Mm(60)
 
 # Advance widths of Cambria, the body font, in thousandths of the font size. A column's width is
 # worked out from these, so that a date or a figure is never given less room than it needs.
 _EM = dict(zip(
-    " 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.,:;'\"()[]/_%&—–→∗`",
+    " 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.,:;'\"()[]/_%&—–→`",
     (220, 554, 554, 554, 554, 554, 554, 554, 554, 554, 554,
      488, 547, 441, 555, 488, 303, 494, 552, 278, 266, 524, 271, 832, 558, 531, 556, 547, 414, 430, 338, 552, 504, 774, 483, 504, 455,
      623, 611, 563, 662, 575, 537, 611, 687, 324, 307, 629, 537, 815, 681, 653, 568, 653, 621, 496, 593, 648, 604, 921, 571, 570, 538,
-     332, 205, 205, 264, 264, 237, 393, 382, 382, 350, 350, 490, 371, 890, 688, 1000, 500, 838, 483, 285)))
+     332, 205, 205, 264, 264, 237, 393, 382, 382, 350, 350, 490, 371, 890, 688, 1000, 500, 838, 285)))
 
 
 def _new_document() -> Document:
@@ -179,18 +186,18 @@ def _new_document() -> Document:
 
 
 def _text_width(text: str, bold: bool = False) -> float:
-    """The width of a table cell's text on one line, in points, a little on the generous side.
-    Characters outside the table of widths count as 0.6 of the font size, Korean and other
-    full-width characters as the whole of it."""
-    plain = _INLINE.sub("", text)
-    em = sum(_EM.get(c, 1000 if ord(c) > 0x2E7F else 600) for c in plain)
+    """The width of a table cell's text (of its longest line, if it has line breaks) without
+    wrapping, in points, a little on the generous side. Characters outside the table of widths count
+    as 0.6 of the font size, Korean and other full-width characters as the whole of it."""
+    em = max(sum(_EM.get(c, 1000 if ord(c) > 0x2E7F else 600) for c in line)
+             for line in _INLINE.sub("", text).split("\n"))
     return em * TABLE_FONT_PT / 1000 * (1.09 if bold or "**" in text else 1.0) * 1.03
 
 
 def _is_change(text: str) -> bool:
-    """True for a short cell that holds a change, such as "2025-04-19 → 2025-04-05" or
-    "18 → 22 weeks"; a sentence that happens to contain an arrow is not one."""
-    plain = _INLINE.sub("", text)
+    """True for a short cell that holds a change on its first line, such as "2025-04-19 → 2025-04-05"
+    or "18 → 22 weeks"; a sentence that happens to contain an arrow is not one."""
+    plain = _INLINE.sub("", text).split("\n")[0]
     return "→" in plain and len(plain) <= 40
 
 
@@ -200,8 +207,9 @@ def _unbroken(text: str) -> list[str]:
     plain = _INLINE.sub("", text)
     if not _is_change(text):
         return plain.split()
-    sides = [side.strip() for side in plain.split("→")]
-    return [side + " →" for side in sides[:-1]] + sides[-1:]
+    change, *below = plain.split("\n")
+    sides = [side.strip() for side in change.split("→")]
+    return [side + " →" for side in sides[:-1]] + sides[-1:] + " ".join(below).split()
 
 
 def _to_fill_in(rows: list[list[str]]) -> bool:
@@ -257,10 +265,21 @@ def _column_widths(rows: list[list[str]], total: float) -> list[float]:
     return [width + (spare / len(share) if j in share else 0.0) for j, width in enumerate(widths)]
 
 
+def _docs_table_widths(rows: list[list[str]], total: float) -> list[float]:
+    """Widths in points of the table of history documents (DOCS_TABLE_HEADER): the number and the
+    date as wide as their longest entry, a date at least as wide as any date, "About" at
+    DOCS_ABOUT_WIDTH, and the file name the rest of the text's width."""
+    padding = 2 * CELL_PADDING_PT
+    number = max(_text_width(row[0], i == 0) for i, row in enumerate(rows)) + padding
+    date = max([_text_width("2026-12-31")] + [_text_width(row[2], i == 0) for i, row in enumerate(rows)]) + padding
+    about = DOCS_ABOUT_WIDTH / Pt(1)
+    return [number, total - number - date - about, date, about]
+
+
 def _add_table_to_doc(doc: Document, rows: list[list[str]]) -> None:
     """Add a Word table with the given rows, as wide as the text, its columns sized by
-    _column_widths. First row is header (bold). A table to fill in by hand gets rows high enough
-    to sign in, and stays on one page."""
+    _column_widths (the table of history documents by _docs_table_widths). First row is header
+    (bold). A table to fill in by hand gets rows high enough to sign in, and stays on one page."""
     if not rows:
         return
     num_rows = len(rows)
@@ -268,7 +287,8 @@ def _add_table_to_doc(doc: Document, rows: list[list[str]]) -> None:
     if num_cols == 0:
         return
     section = doc.sections[-1]
-    widths = _column_widths(rows, (section.page_width - section.left_margin - section.right_margin) / Pt(1))
+    total = (section.page_width - section.left_margin - section.right_margin) / Pt(1)
+    widths = _docs_table_widths(rows, total) if rows[0] == DOCS_TABLE_HEADER else _column_widths(rows, total)
     table = doc.add_table(rows=num_rows, cols=num_cols)
     table.style = "Table Grid"
     table.autofit = False

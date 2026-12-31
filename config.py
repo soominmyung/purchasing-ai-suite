@@ -15,26 +15,28 @@ class Settings(BaseSettings):
     # API access token (X-API-Key header verification)
     api_access_token: Optional[str] = None
 
-    # The judge: the model that makes the judgement checks on the analysis and the purchase
-    # request (one call per output, with these settings). The email has its own judge, the same
-    # model at medium effort (services/agents.py). From a different provider than the model that
-    # writes them (gpt-6.1-sol), so no output is judged by its own author or a model of the same
-    # family.
-    # Needs CLAUDE_API_KEY (or ANTHROPIC_API_KEY).
-    #
-    # Chosen by judge validation on seeded faults and hand scores: Haiku thinking at high
-    # effort, its answer shaped like the scoring sheet (one JSON object with each check's
-    # evidence and verdict, enforced by structured outputs).
+    # Analysis and purchase request review use Haiku. Email review uses Luna
+    # (services/agents.py). Both OpenAI and Anthropic credentials are required.
     judge_model: str = "claude-haiku-5-5"
-    judge_effort: str = "high"
+    judge_effort: str = "medium"
     # An analysis that fails a blocking check is sent back to the analysis agent with the failures
     # before any document is written: up to this many times for the code checks, and as many
     # again for the judge's checks (services/agents.py).
     analysis_rewrites: int = 2
+    # A purchase request whose text fails a blocking check goes back to the approval agent the same
+    # way, up to this many times.
+    approval_rewrites: int = 2
+    # Suppliers of one CSV run at the same time; the rest wait their turn. More finish a long CSV
+    # sooner and use more of the model providers' limits per minute (services/retries.py waits when
+    # one is reached). 1 runs them one after another.
+    suppliers_at_once: int = 3
     # Time limits on every model call, so one call that never answers cannot hold up a run.
+    # Each call has its limit to itself: the analysis, and each rewrite of it, may take 120
+    # seconds. On a supplier with four history documents of about two thirds of a page each, the
+    # analysis takes 60 to 75 seconds.
     # A judge call that runs out is retried once; its checks are then recorded as "Not checked",
     # which counts as not passed (services/quality_checks.py).
-    llm_timeout_seconds: int = 60
+    llm_timeout_seconds: int = 120
     llm_retries: int = 1
     judge_timeout_seconds: int = 90
     judge_retries: int = 1

@@ -11,8 +11,8 @@ The documents the pipeline produces, assembled in code from the analysis agent's
 Also the inputs of the approval and email agents, chosen here so that each receives only
 what its part of the document needs.
 
-Inline marks (**bold**, *italic*, ==highlight==, [[red]]…[[/red]]) are rendered by
-utils/docx_utils.py.
+Inline marks (**bold**, *italic*, ==highlight==, [[red]]…[[/red]]) and line breaks in table
+cells (<br>) are rendered by utils/docx_utils.py.
 """
 import json
 import math
@@ -22,12 +22,13 @@ from typing import Any
 
 from config import run_date
 from services.item_grouping import (DATA_ISSUES_HEADING, RISK_ORDER, TOTAL_LEAD_WEEKS,
-                                    _build_timing_label_from_weeks, risk_level_from_weeks)
+                                    _build_timing_label_from_weeks, risk_level_from_weeks,
+                                    planning_fields, projected_gap, remaining_cover)
 
 REQUESTED_RISKS = ("Critical", "High", "Medium")  # Low is not requested; order dates are months away
 APPROVERS = ("Purchasing Manager", "Operations Director", "Finance Officer")
 PR_NOTE = ("Draft — to be revised once the questions and actions below are resolved, with current "
-           "quantities, dates and figures. Delete this note and everything in red before submitting.")
+           "quantities, dates and figures. Delete this note before submitting.")
 EMAIL_NOTE = "Supplier email draft — review and edit internally before use, then delete this note."
 
 
@@ -132,8 +133,8 @@ def with_lead_times(items: list[dict], analysis: dict, snapshot_date: str | None
     level (Critical below the lead time, High below lead time + 8, Medium below lead time + 17)
     and the latest order date (latest delivery date minus the lead time). Weeks to stockout, the
     latest delivery date and the suggested quantity do not change. An order date that would fall
-    on or before the snapshot date is set to the snapshot date and marked, with the date it should
-    have been placed by."""
+    before the planning date is set to the planning date and marked, with the date it should
+    have been placed by; an item overdue at the default lead time is given that date too."""
     entries = lead_time_entries(analysis)
     out = []
     for it in items:
@@ -141,16 +142,19 @@ def with_lead_times(items: list[dict], analysis: dict, snapshot_date: str | None
         entry = entries.get(str(it.get("item_code")))
         lead = _weeks((entry or {}).get("lead_time_weeks")) or TOTAL_LEAD_WEEKS
         e["lead_time_weeks"] = lead
-        if lead != TOTAL_LEAD_WEEKS:
+        delivery = it.get("recommended_latest_delivery_date")
+        if lead == TOTAL_LEAD_WEEKS:
+            if snapshot_date and it.get("recommended_latest_po_timing") == "overdue":
+                e["po_should_have"] = (date.fromisoformat(delivery) - timedelta(weeks=lead)).isoformat()
+        else:
             e["lead_time_changed"] = True
-            new_risk = risk_level_from_weeks(it.get("wks_to_oos"), lead)
+            new_risk = risk_level_from_weeks(remaining_cover(it), lead)
             if new_risk != it.get("risk_level") and new_risk != "N/A":
                 e["risk_new"] = new_risk
-            delivery = it.get("recommended_latest_delivery_date")
             if snapshot_date and delivery and delivery != "N/A":
                 new_po = date.fromisoformat(delivery) - timedelta(days=round(lead * 7))
-                snap = date.fromisoformat(snapshot_date)
-                if new_po <= snap:
+                snap = date.fromisoformat(it.get("planning_date") or snapshot_date)
+                if new_po < snap:
                     e["po_new"], e["po_should_have"] = snap.isoformat(), new_po.isoformat()
                     e["po_timing_new"] = "overdue"
                 else:
@@ -175,17 +179,12 @@ def items_after_changes(items: list[dict], changes: dict, snapshot_date: str | N
             e["recommended_latest_po_timing"] = it.get("po_timing_new") or it.get("recommended_latest_po_timing")
         wks = it.get("wks_to_oos")
         if isinstance(wks, (int, float)) and not isinstance(wks, bool):
-            e["expected_stockout_weeks"] = round(max(0.0, it["lead_time_weeks"] - wks), 1)
+            e["expected_stockout_weeks"] = projected_gap(it, it["lead_time_weeks"])
         ch = qty.get(str(it.get("item_code")))
         if ch:
             e["suggested_quantity"] = _proposed_quantity(it, ch)
         out.append(e)
     return out
-
-
-# The asterisk that marks an order date set to the snapshot date. A plain "*" is the italic mark
-# of utils/docx_utils.py, so the asterisk operator (U+2217), which looks the same, is used.
-OVERDUE_MARK = "∗"
 
 
 def _risk_cell(it: dict) -> str:
@@ -202,10 +201,10 @@ def _lead_cell(it: dict) -> str:
 
 
 def _overdue_notes(items: list[dict]) -> list[str]:
-    """In red, below a table: the date an order should have been placed by, when the lead time
-    makes it fall on or before the snapshot date."""
-    return [_red(f"{OVERDUE_MARK} {it.get('item_name')} should have been ordered by {it['po_should_have']} "
-                 f"(lead time {_num(it.get('lead_time_weeks'))} weeks); it is overdue.")
+    """In red, below a table: the date each overdue order should have been placed by, which the
+    table does not show (see _order_by)."""
+    return [_red(f"{it.get('item_name')} should have been ordered by {it['po_should_have']} "
+                 f"(lead time {_num(it.get('lead_time_weeks'))} weeks).")
             for it in items if it.get("po_should_have")]
 
 
@@ -336,21 +335,27 @@ def _proposal_lines(items: list[dict], analysis: dict, labels: dict, supplier: s
             c = ch["qty"]
             factor = c.get("factor")
             times = f" (×{factor:g})" if isinstance(factor, (int, float)) else ""
+            expression = c.get("calculation")
+            if isinstance(expression, str) and expression.strip():
+                # Asterisks would be read as emphasis by the report renderer.
+                display = expression.strip().replace("*", "×").replace("/", "÷")
+                times = f" (before rounding up: {display})"
             add(f"{it.get('item_name')} quantity {_changed(c.get('original_quantity'), c.get('proposed_quantity'))}"
                 f"{times}: {_highlight_changes(str(c.get('reason') or '').strip(), analysis)}{_cites(c, labels)}")
     return lines
 
 
 def _order_by(it: dict) -> str:
-    """The latest order date: after a lead-time change "old → new", highlighted; a date on or
-    before the snapshot date shown as the snapshot date with an asterisk (see _overdue_notes)."""
+    """The latest order date: after a lead-time change "old → new", highlighted. An overdue order
+    shows the planning date and, in red on the lines below it, "(overdue)" and the weeks the item is
+    expected to be out of stock, if any; _overdue_notes gives the date it should have been placed by."""
     old = it.get("recommended_latest_po_date") or "N/A"
-    if it.get("po_new"):
-        star = OVERDUE_MARK if it.get("po_should_have") else ""
-        if old == it["po_new"]:
-            return f"=={old}{star}=="
-        return f"=={old} → {it['po_new']}{star}=="
-    return f"{old} (overdue)" if it.get("recommended_latest_po_timing") == "overdue" else old
+    new = it.get("po_new")
+    shown = old if not new else f"=={old}==" if new == old else f"=={old} → {new}=="
+    if not it.get("po_should_have"):
+        return shown
+    gap = projected_gap(it, it["lead_time_weeks"]) or 0
+    return f"{shown}<br>[[red]](overdue)" + (f"<br>{_num(gap)}-week gap" if gap > 0 else "") + "[[/red]]"
 
 
 def _quantity(it: dict, ch: dict) -> str:
@@ -391,34 +396,32 @@ _PLAIN_CODE = {
     "C9": "A changed figure in the text does not match the proposed change",
     "C10": "A figure worked out after a lead-time change is wrong",
     "P2": "Purpose or Justification is longer than intended",
-    "P3": "Justification cites a document that was not given",
+    "P3": "The request has an invalid entry or source reference",
 }
 # What a judge check looks at, for when the judge could not answer.
 _PLAIN_AREA = {
-    "J1a": "What the analysis says about past documents",
-    "J1b": "Whether the analysis reports past documents as they are",
+    "J1a": "Whether the analysis faithfully reports past events",
+    "J1b": "Whether each historical finding cites the right documents",
     "J1c": "Whether past documents are applied to the right supplier and items",
-    "J2a": "Whether the supplier's problems are raised as questions",
-    "J2b": "Whether the items' problems are raised as questions",
-    "J2c": "Whether a question assumes a problem the documents do not show",
+    "J2a": "Whether the analysis addresses supplier-wide risks to this order",
+    "J2b": "Whether the items' problems are addressed by a question, a change or an action",
     "J3a": "Whether each proposed change goes the way its reasons point",
     "J3b": "Whether each proposed change is the right size",
     "J3c": "Whether the same change was left out for an item it also applies to",
-    "J4": "The stock figures quoted in the text",
-    "J5": "Whether the questions for the supplier reveal anything internal",
-    "J6": "Whether each question and action follows from its reasons",
-    "J7": "Whether a document with a problem for this order was left unused",
+    "J4": "The stock figures and timing of shortages in the text",
+    "J5": "Whether questions and actions have sound premises and cited reasons",
+    "J6": "Whether the actions can be taken in time and bridge critical shortages",
     "J8": "Whether the findings state facts only",
     "P1a": "Purpose and Justification",
     "P1b": "The figures in Purpose and Justification",
-    "P1c": "The wording of Purpose and Justification",
+    "P1c": "The supporting documents for each Justification entry",
     "E1": "Whether the email reveals anything internal",
-    "E2": "What the email says about the supplier's past",
+    "E2": "Whether facts, figures and conditions match the enquiry",
     "E3": "Whether the email mentions an item outside it",
     "E4": "Whether the email asks every point to clarify",
-    "E5": "Whether the email repeats a question",
-    "E6": "Whether the email asks the earliest dispatch date",
-    "E7": "The email's wording",
+    "E5": "Whether the email repeats requests or has formatting problems",
+    "E6": "Whether the email asks about early supply for every urgent item",
+    "E7": "Whether the email commits the buyer, assigns blame or applies pressure",
 }
 
 
@@ -435,15 +438,20 @@ def check_note_lines(results: list[dict]) -> list[str]:
     after the analysis rewrites) and what to check (warnings). Each result is {"checks": {id:
     {pass, detail, severity, note}}}; check ids stay in the quality-check document."""
     from services.quality_checks import BLOCKING
-    blocking, warnings = [], []
+    blocking, incomplete, warnings = [], [], []
     for result in results:
         for cid, v in ((result or {}).get("checks") or {}).items():
             if v.get("pass") is True:
                 continue
-            (blocking if v.get("severity") == BLOCKING else warnings).append(f"- {_plain(cid, v)}")
+            group = blocking if v.get("severity") == BLOCKING else warnings
+            if v.get("pass") is None and v.get("severity") == BLOCKING:
+                group = incomplete
+            group.append(f"- {_plain(cid, v)}")
     out = []
     if blocking:
         out += [_red("**Must be corrected before use**")] + [_red(x) for x in blocking] + [""]
+    if incomplete:
+        out += [_red("**Manual review required before use**")] + [_red(x) for x in incomplete] + [""]
     if warnings:
         out += [_red("**Please check**")] + [_red(x) for x in warnings] + [""]
     return out
@@ -461,7 +469,7 @@ def not_made_note(names: list[str]) -> list[str]:
 def render_not_completed(supplier: str, snapshot_date: str, items: list[dict], run_id: str) -> str:
     """For the buyer, in place of the drafts of a supplier whose run stopped on an error."""
     return "\n".join([
-        f"# Not completed — {supplier}", "", *_date_header(snapshot_date), "",
+        f"# Not completed — {supplier}", "", *_date_header(snapshot_date, items), "",
         _red("**This supplier was not completed because of an error.** There is no analysis report, purchase request "
              "or supplier email for it in this run. Run it again, or review it by hand. If it stops again, give the "
              "operator the run id below."), "",
@@ -486,8 +494,18 @@ def fill_check_notes(markdown: str, results: list[dict], first: list[str] | None
     return (markdown or "").replace(CHECK_NOTES + "\n", "\n".join(lines) + ("\n" if lines else ""))
 
 
-def _date_header(snapshot_date: str) -> list[str]:
-    today = run_date()
+def _plan_day(items: list[dict]) -> str:
+    return planning_fields(items).get("planning_date") or run_date().isoformat()
+
+
+def _requested_day(it: dict) -> str:
+    # A missed stockout date remains visible internally, never ask for delivery in the past.
+    due = it.get("recommended_latest_delivery_date") or "N/A"
+    return max(due, it.get("planning_date") or "") if due != "N/A" else due
+
+
+def _date_header(snapshot_date: str, items: list[dict]) -> list[str]:
+    today = date.fromisoformat(_plan_day(items))
     age = (today - date.fromisoformat(snapshot_date)).days if snapshot_date else 0
     line = f"Snapshot date: {snapshot_date}"
     if age > 0:
@@ -507,7 +525,7 @@ def render_analysis_report(supplier: str, snapshot_date: str, items: list[dict],
     items = with_lead_times(items, analysis, snapshot_date)
     # CHECK_NOTES: the analysis checks not passed, filled in by agents.finish_node (empty when all
     # passed), so a buyer sees at the top whether the conclusion needs checking
-    out = [f"# Purchasing Analysis — {supplier}", "", *_date_header(snapshot_date), "", CHECK_NOTES]
+    out = [f"# Purchasing Analysis — {supplier}", "", *_date_header(snapshot_date, items), "", CHECK_NOTES]
     if data_issue_lines:
         out += [DATA_ISSUES_HEADING, *[f"- {ln}" for ln in data_issue_lines], ""]
     out += ["## Summary", ""] + ([NOTHING_TO_REQUEST, ""] if not requested_items(items) else []) + [
@@ -567,40 +585,69 @@ def approval_input(supplier: str, items: list[dict], analysis: dict, history_doc
                    snapshot_date: str | None = None) -> dict:
     """What the approval agent receives: the requested items with their figures, and the
     findings, changes and actions about them or about the supplier as a whole. Findings carry
-    the numbers of their documents, which Justification cites. Figures are after any lead-time
-    change."""
+    the numbers of their documents, which Justification cites. Figures are after any change to the
+    lead time or quantity."""
     numbered = number_findings(analysis, items, supplier)
     items = with_lead_times(items, analysis, snapshot_date)
     req = requested_items(items)
     codes = {str(it.get("item_code")) for it in req}
-    findings = [{"about": e["subject"], "text": e["body"], "documents": e["documents"]}
-                for e in numbered if _concerns(e["items"], codes)]
+    by_item = changes_by_item(analysis)
+    # Resolve analysis references before the writer or judge sees them. A linked purchase may
+    # depend on facts about an item outside the request, including facts with no history document.
+    labels = _labels(numbered)
+    linked = set()
+
+    def documents_for(finding: dict) -> list[int]:
+        return list(dict.fromkeys(n for n in finding["documents"]
+                                  if type(n) is int and 1 <= n <= len(history_docs)))
+
+    by_label = {e["label"]: documents_for(e) for e in numbered}
+
+    def sources(entry: dict) -> list[int]:
+        selected = [labels[i] for i in _list(entry.get("findings"))
+                    if type(i) in (int, str) and i in labels]
+        linked.update(selected)
+        return list(dict.fromkeys(n for label in selected for n in by_label[label]))
+
     changes = []
     entries = lead_time_entries(analysis)
     for it in req:
-        ch = changes_by_item(analysis).get(str(it.get("item_code")), {})
+        ch = by_item.get(str(it.get("item_code")), {})
         if it.get("lead_time_changed"):
+            lead = entries.get(str(it.get("item_code")), {})
             changes.append({"item": it.get("item_name"), "what": "lead time (weeks)",
+                            "source_document_ids": sources(lead),
                             "from": TOTAL_LEAD_WEEKS, "to": it.get("lead_time_weeks"),
-                            "reason": entries.get(str(it.get("item_code")), {}).get("reason"),
+                            "reason": lead.get("reason"),
                             "order_by": {"from": it.get("recommended_latest_po_date"), "to": it.get("po_new")}})
         if ch.get("qty"):
             changes.append({"item": it.get("item_name"), "what": "quantity",
+                            "source_document_ids": sources(ch["qty"]),
                             "from": ch["qty"].get("original_quantity"), "to": ch["qty"].get("proposed_quantity"),
                             "reason": ch["qty"].get("reason")})
-    actions = [{"action": a.get("action"), "items": _codes(a)} for a in _list(analysis.get("recommended_actions"))
-               if isinstance(a, dict) and _concerns(_codes(a), codes)]
+            if ch["qty"].get("calculation"):
+                changes[-1]["calculation"] = ch["qty"]["calculation"]
+    actions = [{"action": a.get("action"), "items": _codes(a), "source_document_ids": sources(a)}
+               for a in _list(analysis.get("recommended_actions")) if isinstance(a, dict) and _concerns(_codes(a), codes)]
+    findings = [{"about": e["subject"], "text": e["body"], "stock": e["stock"],
+                 "source_document_ids": by_label[e["label"]]}
+                for e in numbered if _concerns(e["items"], codes) or e["label"] in linked]
     return {
         "supplier": supplier,
+        "snapshot_date": snapshot_date,
+        **planning_fields(items),
         "items": [{"item_name": it.get("item_name"), "item_code": it.get("item_code"),
+                   "available_stock": it.get("available_stock"),
                    "risk_level": _risk_of(it), "weeks_to_stockout": it.get("wks_to_oos"),
                    "lead_time_weeks": it.get("lead_time_weeks"),
-                   "expected_stockout_weeks": max(0, it.get("lead_time_weeks") - it["wks_to_oos"])
+                   "expected_stockout_weeks": projected_gap(it, it["lead_time_weeks"])
                    if isinstance(it.get("wks_to_oos"), (int, float)) else it.get("expected_stockout_weeks"),
-                   "suggested_quantity": it.get("suggested_quantity"),
+                   "requested_quantity": _proposed_quantity(it, by_item.get(str(it.get("item_code")), {})),
                    "order_by": it.get("po_new") or it.get("recommended_latest_po_date"),
                    "order_by_timing": it.get("po_timing_new") or it.get("recommended_latest_po_timing"),
-                   "deliver_by": it.get("recommended_latest_delivery_date")} for it in req],
+                   "deliver_by": _requested_day(it),
+                   **({"projected_stockout_date": it["recommended_latest_delivery_date"]}
+                      if it.get("days_to_stockout", 0) < 0 else {})} for it in req],
         "findings": findings,
         "changes": changes,
         "actions": actions,
@@ -650,11 +697,91 @@ def _sentence_paragraphs(text: str) -> str:
     return "\n\n".join(paragraphs)
 
 
+def justification_entries(justification: Any) -> list[tuple[str, str]] | None:
+    """The approval agent's Justification as its entries in order, (heading, text) each: it is
+    asked for a list of {"heading", "text"} (prompts/approval_request.md), and an entry written as
+    plain text has no heading. None when Justification came as one string."""
+    if not isinstance(justification, list):
+        return None
+    entries = []
+    for entry in justification:
+        heading, text = (entry.get("heading"), entry.get("text")) if isinstance(entry, dict) else ("", entry)
+        # one line each: the heading's colon and the bullet are the document's
+        heading = " ".join(str(heading or "").split()).rstrip(":")
+        text = re.sub(r"^[-•*]\s+", "", " ".join(str(text or "").split()))
+        if heading or text:
+            entries.append((heading, text))
+    return entries
+
+
+_INLINE_SOURCE = re.compile(r"\[\s*(?:F?\d+|\?)(?:\s*,\s*F?\d+)*\s*\]|\bF\d+\b")
+
+
+def request_citations(payload: dict, approval: dict, n_docs: int | None = None) -> tuple[dict, list[str]]:
+    """Validate the writer's evidence and add original document numbers to a display copy only.
+    The judge and any rewrite see the writer's unchanged text and source_document_ids.
+    """
+    problems = []
+    allowed = set()
+    for finding in _list(payload.get("findings")):
+        docs = finding.get("source_document_ids") if isinstance(finding, dict) else None
+        if not isinstance(docs, list):
+            problems.append("input finding has no source document list")
+            continue
+        for number in docs:
+            if type(number) is not int or number < 1 or (n_docs is not None and number > n_docs):
+                problems.append(f"input refers to an unavailable document {str(number)[:50]}")
+            else:
+                allowed.add(number)
+
+    def prose(value: Any, place: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            problems.append(f"{place} must be non-empty text")
+            return ""
+        if _INLINE_SOURCE.search(value):
+            problems.append(f"{place}: remove inline citations and use only the entry's source_document_ids")
+            return _INLINE_SOURCE.sub("", value).strip()
+        return value
+
+    if any(field in approval for field in ("source_document_ids", "finding_ids")):
+        problems.append("Supply source_document_ids only inside individual Justification entries")
+    purpose = prose(approval.get("purpose"), "Purpose")
+    entries = _list(approval.get("justification"))
+    if not entries:
+        problems.append("Justification must contain a list of entries with heading, text and source_document_ids")
+    rendered = []
+    for index, entry in enumerate(entries, 1):
+        place = f"Justification entry {index}"
+        if not isinstance(entry, dict):
+            problems.append(f"{place} must have heading, text and source_document_ids")
+            continue
+        heading = prose(entry.get("heading"), f"{place} heading")
+        text = prose(entry.get("text"), f"{place} text")
+        if "finding_ids" in entry:
+            problems.append(f"{place}: replace finding_ids with source_document_ids")
+        ids = entry.get("source_document_ids")
+        if not isinstance(ids, list):
+            problems.append(f"{place}: supply source_document_ids as a list, [] for stock figures alone")
+        numbers = []
+        for number in _list(ids):
+            if type(number) is not int or number not in allowed:
+                problems.append(f"{place}: unavailable document ID {str(number)[:50]}")
+            elif number not in numbers:
+                numbers.append(number)
+        if numbers and text:
+            text += " [" + ", ".join(map(str, numbers)) + "]"
+        rendered.append({"heading": heading, "text": text})
+    return {"purpose": purpose, "justification": rendered}, problems
+
+
 def render_purchase_request(supplier: str, snapshot_date: str, items: list[dict], analysis: dict,
-                            history_docs: list[dict], approval: dict | None, run_id: str) -> tuple[str, list[str]]:
+                            history_docs: list[dict], approval: dict | None, run_id: str, *,
+                            legacy_citations: bool = False) -> tuple[str, list[str]]:
     """The purchase request draft: the items table first, then the approval agent's Purpose and
-    Justification (one sentence to a paragraph). Returns (markdown, problems in the approval text)."""
+    Justification (a bullet to an entry, its heading in bold; one sentence to a paragraph when it
+    came as one string). Returns (markdown, problems in the approval text)."""
     analysis = analysis if isinstance(analysis, dict) else {}
+    original_items = items
     labels = _labels(number_findings(analysis, items, supplier))
     items = with_lead_times(items, analysis, snapshot_date)
     req = requested_items(items)
@@ -667,28 +794,47 @@ def render_purchase_request(supplier: str, snapshot_date: str, items: list[dict]
         out += [_red("**Critical Questions**")] + [_red(q) for q in questions] + [""]
     if actions:
         out += [_red("**Recommended Actions**")] + [_red(a) for a in actions] + [""]
-    out += [f"# Purchase Request — {supplier}", "", f"Request date: {run_date().isoformat()}", "",
+    out += [f"# Purchase Request — {supplier}", "", f"Request date: {_plan_day(items)}", "",
             "Requested by: *[Your name here]*", "", f"Analysis reference: run {run_id}", ""]
     if not req:
         out += ["No item is due for a purchase request: every item is Low risk, with order dates months away."]
         return "\n".join(out) + "\n", []
 
     approval = approval if isinstance(approval, dict) else {}
-    (purpose, justification), cited, problems = renumber_citations(
-        [str(approval.get("purpose") or ""), str(approval.get("justification") or "")], len(history_docs))
+    problems = []
+    if not legacy_citations:  # Only archived requests used inline document numbers.
+        payload = approval_input(supplier, original_items, analysis, history_docs, snapshot_date)
+        approval, problems = request_citations(payload, approval, len(history_docs))
+    entries = justification_entries(approval.get("justification"))
+    texts = [str(approval.get("purpose") or "")] + (
+        [part for entry in entries for part in entry] if entries is not None else [str(approval.get("justification") or "")])
+    # document numbers in order of first citation: Purpose, then each entry's heading and text
+    texts, cited, invalid = renumber_citations(texts, len(history_docs))
+    problems.extend(invalid)
+    purpose = texts[0]
+    if entries is None:  # one string: a paragraph to a sentence
+        justification = _sentence_paragraphs(texts[1])
+    else:  # a bullet to an entry, which begins with its heading in bold
+        justification = "\n\n".join(f"- **{heading}:** {text}" if heading else f"- {text}"
+                                    for heading, text in zip(texts[1::2], texts[2::2]))
     changes = changes_by_item(analysis)
-    out += [f"## Items Requested (snapshot {snapshot_date})", "",
-            "| Item | Code | Risk | Weeks to stockout | Lead time | Quantity | Order by | Deliver by |",
+    if legacy_citations:
+        out += [f"## Items Requested (snapshot {snapshot_date})", ""]
+    else:
+        out += ["## Items Requested", "",
+                f"Stock figures are based on the inventory snapshot dated {snapshot_date}. "
+                "The table reflects any proposed adjustments explained below.", ""]
+    out += ["| Item | Code | Risk | Weeks to stockout | Lead time | Quantity | Order by | Deliver by |",
             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
     for it in req:
         ch = changes.get(str(it.get("item_code")), {})
         out.append(f"| {_cell(it.get('item_name'))} | {it.get('item_code')} | {_risk_cell(it)} | "
                    f"{_num(it.get('wks_to_oos'))} | {_lead_cell(it)} | {_quantity(it, ch)} | {_order_by(it)} | "
-                   f"{it.get('recommended_latest_delivery_date') or 'N/A'} |")
+                   f"{_requested_day(it)} |")
     out += [""] + _overdue_notes(req) + ([""] if _overdue_notes(req) else [])
     out += ["Unit price and total: to be confirmed with the supplier.", ""]
     out += ["## Purpose", "", purpose.strip() or "(not written)", "",
-            "## Justification", "", _sentence_paragraphs(justification) or "(not written)", ""]
+            "## Justification", "", justification or "(not written)", ""]
     if cited:
         out += ["## Supporting Documents", ""] + _docs_table([(n, history_docs[d - 1]) for n, d in enumerate(cited, 1)]) + [""]
     out += ["## Approval", "", "| Role | Name | Signature | Date |", "| --- | --- | --- | --- |"]
@@ -702,21 +848,44 @@ def email_input(snapshot_date: str, supplier: str, items: list[dict], analysis: 
     """What the email agent receives: the items being enquired about (name, quantity after any
     proposed change, requested delivery date), the questions for the supplier, and the
     Critical items for which it also asks the earliest dispatch date. No stock figures, risk
-    levels, findings or internal questions."""
+    levels, findings or internal questions are sent as fields. A supplier point may still
+    contain internal context that must stay out of the requests."""
     items = with_lead_times(items, analysis, snapshot_date)
     req = requested_items(items)
     changes = changes_by_item(analysis)
-    return {  # no snapshot date: when the company reviewed its stock is internal
+    other = [it for it in ordered_items(items) if it not in req]
+    return {
+        "snapshot_date": snapshot_date,
+        **planning_fields(items),
         "supplier": supplier,
         "items": [{"item_name": it.get("item_name"),
                    "quantity": _proposed_quantity(it, changes.get(str(it.get("item_code")), {})),
-                   "requested_delivery_date": it.get("recommended_latest_delivery_date")} for it in req],
-        "points_to_clarify": [str(q.get("question")).strip() for q in _list(analysis.get("critical_questions"))
-                               if isinstance(q, dict) and q.get("ask") == "supplier" and q.get("question")],
+                   "requested_delivery_date": _requested_day(it)} for it in req],
+        "points_to_clarify": _email_points(analysis, req, other),
         "ask_earliest_dispatch": [it.get("item_name") for it in req if _risk_of(it) == "Critical"],
         # named so the agent can leave them out where a point mentions them
-        "other_items": [it.get("item_name") for it in ordered_items(items) if it not in req],
+        "other_items": [it.get("item_name") for it in other],
     }
+
+
+def _email_points(analysis: dict, requested: list[dict], other: list[dict]) -> list[dict]:
+    """Keep the analyst's wording for linked terms. Scope it to the current enquiry by code."""
+    outside = {str(it["item_code"]) for it in other if it.get("item_code") is not None}
+    points = []
+    for q in _list(analysis.get("critical_questions")):
+        if not isinstance(q, dict) or q.get("ask") != "supplier":
+            continue
+        question = str(q.get("question") or "").strip()
+        codes = set(_codes(q))
+        if not question or (codes and codes <= outside):
+            continue
+        names = [it["item_name"] for it in requested
+                 if str(it.get("item_code")) in codes and it.get("item_name")]
+        # Only an explicit empty list means supplier-wide. A failed C2 check may leave
+        # unresolved codes. Preserve the question without assigning it to every item.
+        scope = "supplier" if q.get("items") == [] else names or None
+        points.append({"applies_to": scope, "question": question})
+    return points
 
 
 def email_other_items(snapshot_date: str | None, items: list[dict], analysis: dict) -> list[dict]:
@@ -756,7 +925,7 @@ def email_item_lines(items: list[dict], analysis: dict) -> list[str]:
         if ch.get("qty"):
             qty = f"=={qty}=="
         lines.append(f"- {it.get('item_name')} — purchase quantity: {qty}; "
-                     f"requested delivery date: {it.get('recommended_latest_delivery_date') or 'N/A'}")
+                     f"requested delivery date: {_requested_day(it)}")
     return lines
 
 
@@ -790,17 +959,26 @@ def email_for_check(email_text: str) -> str:
 
 
 def render_email(email_text: str, items: list[dict], analysis: dict, supplier: str,
-                 check_failure: str = "", drafts: int = 0) -> tuple[str, list[str]]:
+                 check_failure: str = "", drafts: int = 0, unchecked: list[str] | None = None) -> tuple[str, list[str]]:
     """The email draft, assembled in a fixed order: the draft note, the greeting, the purpose,
     the item lines, the agent's requests, the closing and the signature. Only the requests come
-    from the agent. check_failure: the reason when the last draft still failed a blocking check
+    from the agent. check_failure: the reason when the draft used still fails a blocking check
     (after the last rewrite), shown in the draft note for the buyer. Returns (markdown, problems)."""
     parts, problems = email_parts(email_text)
     note = _red(EMAIL_NOTE)
     if check_failure:
         note += "  \n" + _red(f"This email was produced after the rewrite limit was reached ({drafts} drafts). "
                                f"The remaining problems must be corrected before sending: {check_failure}")
-    # CHECK_NOTES: the warnings (E4-E7) not passed, filled in by agents.finish_node
+    if unchecked:
+        from services.quality_checks import EMAIL_CHECK_NAMES
+        if set(unchecked) == set(EMAIL_CHECK_NAMES):
+            message = "Email checks could not be completed automatically. Please review the draft before sending."
+        else:
+            areas = ". ".join(_PLAIN_AREA[cid] for cid in unchecked)
+            message = f"Some email checks could not be completed automatically. Please review before sending: {areas}."
+        note += "  \n" + _red(message)
+        problems.append(message)
+    # CHECK_NOTES: the warnings not passed, filled in by agents.finish_node
     blocks = [note + "\n\n" + CHECK_NOTES, f"Dear {supplier} Team,", EMAIL_PURPOSE, "\n".join(email_item_lines(items, analysis)),
               parts["requests"], EMAIL_CLOSING, "\n".join(SIGNATURE)]
     return "\n\n".join(b for b in blocks if b) + "\n", problems

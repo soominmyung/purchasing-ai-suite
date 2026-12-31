@@ -31,54 +31,51 @@ from services.prompts import (
     EMAIL_REVISION_SYSTEM_SUFFIX,
 )
 from services.quality_checks import (
-    BLOCKING, CHECK_NAMES, SEVERITY, approval_checks, approval_markdown, code_checks, email_checks, email_markdown,
-    evaluate_analysis, evaluation_markdown, judge_spec,
+    APPROVAL_CHECK_NAMES, BLOCKING, CHECK_NAMES, SEVERITY, approval_checks, approval_markdown, code_checks, email_checks, email_markdown,
+    EMAIL_CHECK_NAMES, _key, evaluate_analysis, evaluation_markdown, judge_spec,
 )
+from services.retries import with_waits
 from services.run_record import failed_step, instrument
 
 
-# Model per agent, recorded with every run (services/run_record.py).
+# Selected in the supplier comparisons documented in docs/model_selection.md.
+# Keep the same writer and effort for a draft and its feedback-driven rewrites.
 AGENT_MODELS = {
-    # chosen in three steps (README, Model choice): the candidates that got the figures wrong, ran
-    # over the time limit or were refused by the provider were ruled out on two test cases with a
-    # known right answer; of the three left (with claude-sonnet-5-5 and gpt-6-luna) it wrote the
-    # most specific questions and actions from the history; its first answers were then checked
-    # on the 25 evaluation cases
-    "analysis": "gpt-6.1-sol",
-    # chosen over gpt-6-luna, gpt-5.4-mini and gpt-4o on the same 25 inputs, at set efforts
-    # (every output reviewed): carries facts, figures and wording over without additions
-    "approval": "gpt-6.1-sol",
-    # chosen over gpt-5.4-mini and gpt-6-luna at set efforts, on 25 inputs in three rounds
-    # (every email reviewed): writes the analyst's points as plain questions about this order, as
-    # the prompt sets out; gpt-5.4-mini copied them in whatever the prompt said
-    "email_draft": "gpt-6.1-sol",
-    "email_rewrite": "gpt-6.1-sol",
-    # The judges, one call per output. The analysis and the purchase request: the settings in
-    # config.py (judge_model, judge_effort).
+    "analysis": "gpt-6.2-sol",
+    "approval": "gpt-6.2-sol",
+    "email_draft": "claude-sonnet-5-6",
+    "email_rewrite": "claude-sonnet-5-6",
     "analysis_judge": settings.judge_model,
     "approval_judge": settings.judge_model,
-    # The email: its own judge, of another family than the email writer, for the blocking checks
-    # (a failure sends the draft back to be rewritten) and the warnings alike
-    "email_judge": "claude-haiku-5-5",
+    "email_judge": "gpt-6-luna",
 }
-# Reasoning effort per agent, set explicitly so a change of API default cannot change a run unseen
-# (left to the API, the default differs by model: medium on
-# gpt-6.1-sol and gpt-6-luna, high on claude-sonnet-5-5). None: the model takes no effort setting,
-# or it is left to the API. Recorded with every run (scripts/run_dev_case.py).
 AGENT_EFFORT = {
     "analysis": "medium",
-    "approval": "low",  # no issue in 25 at low as at medium, in less than half the time
-    "email_draft": "low",
-    "email_rewrite": "low",
+    "approval": "medium",
+    "email_draft": "medium",
+    "email_rewrite": "medium",
     "analysis_judge": settings.judge_effort,
     "approval_judge": settings.judge_effort,
-    "email_judge": "medium",
+    "email_judge": "low",
 }
 
 
 def judge_for(role: str) -> str:
     """One judge's model and effort, as services/quality_checks.run_judge takes them."""
     return judge_spec(AGENT_MODELS[role], AGENT_EFFORT.get(role))
+
+
+def missing_model_keys() -> list[str]:
+    """Check the same credentials and aliases used by the configured writers and reviewers."""
+    providers = {judge_spec(model).split(":", 1)[0] for model in AGENT_MODELS.values()}
+    missing = []
+    if "openai" in providers and not (settings.openai_api_key or "").strip():
+        missing.append("OPENAI_API_KEY")
+    if "anthropic" in providers and not _key("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"):
+        missing.append("ANTHROPIC_API_KEY or CLAUDE_API_KEY")
+    if "gemini" in providers and not _key("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        missing.append("GEMINI_API_KEY or GOOGLE_API_KEY")
+    return missing
 
 
 def judge_label(role: str) -> str:
@@ -99,13 +96,13 @@ def _llm(model: str, effort: str | None = None):
     that take one; None leaves it to the API."""
     if model.startswith("gemini-"):
         from langchain_google_genai import ChatGoogleGenerativeAI
-        from services.quality_checks import _key
+        # Gemini calls effort the thinking level; with one given, the model keeps its default temperature
+        extra = {"reasoning_effort": effort} if effort else {"temperature": 0}
         return ChatGoogleGenerativeAI(model=model, google_api_key=_key("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-                                      temperature=0, timeout=settings.llm_timeout_seconds,
-                                      max_retries=settings.llm_retries)
+                                      timeout=settings.llm_timeout_seconds,
+                                      max_retries=settings.llm_retries, **extra)
     if model.startswith(("claude-", "anthropic:")):
         from langchain_anthropic import ChatAnthropic
-        from services.quality_checks import _key
         extra = {"output_config": {"effort": effort}} if effort else {}
         return ChatAnthropic(model=model.removeprefix("anthropic:"), api_key=_key("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"),
                              max_tokens=16000, timeout=settings.llm_timeout_seconds,  # thinking counts; default temperature only
@@ -234,7 +231,8 @@ def to_model(analysis: dict[str, Any]) -> dict[str, Any]:
 
 
 def _analysis_call(messages: list[BaseMessage]) -> dict[str, Any]:
-    answer = _llm(AGENT_MODELS["analysis"], AGENT_EFFORT["analysis"]).invoke(messages)
+    llm = _llm(AGENT_MODELS["analysis"], AGENT_EFFORT["analysis"])
+    answer = with_waits(lambda: llm.invoke(messages))
     # .text joins the text blocks; Claude models with thinking return a list of blocks as content
     text = answer.text if hasattr(answer, "text") else str(answer)
     try:
@@ -263,15 +261,22 @@ def run_analysis_agent(
     return analysis, docs
 
 
+def _approval_text(answer: Any) -> str:
+    """Read the JSON text even when reasoning and answer arrive as separate content blocks."""
+    text = getattr(answer, "text", None)
+    return text if isinstance(text, str) else str(getattr(answer, "content", answer))
+
+
 def run_approval_agent(payload: dict[str, Any]) -> dict[str, Any]:
     """Approval Agent: the purchase request's Purpose and Justification, for the approvers.
     payload comes from documents.approval_input."""
     user = json.dumps(payload, ensure_ascii=False)
-    out = _llm(AGENT_MODELS["approval"], AGENT_EFFORT["approval"]).invoke([
+    llm = _llm(AGENT_MODELS["approval"], AGENT_EFFORT["approval"])
+    out = with_waits(lambda: llm.invoke([
         SystemMessage(content=APPROVAL_AGENT_SYSTEM),
         HumanMessage(content=user),
-    ])
-    text = out.content if hasattr(out, "content") else str(out)
+    ]))
+    text = _approval_text(out)
     try:
         result = _extract_json_from_text(text)
         return result if isinstance(result, dict) else {"unparsed_output": text}
@@ -279,15 +284,61 @@ def run_approval_agent(payload: dict[str, Any]) -> dict[str, Any]:
         return {"unparsed_output": text}
 
 
+def run_approval_rewrite(payload: dict[str, Any], previous: dict[str, Any], feedback: str) -> dict[str, Any]:
+    """The approval agent corrects its own text: the same input, its previous answer, and the checks
+    it failed, in the words an analysis is sent back with (_revision_request)."""
+    llm = _llm(AGENT_MODELS["approval"], AGENT_EFFORT["approval"])
+    out = with_waits(lambda: llm.invoke([
+        SystemMessage(content=APPROVAL_AGENT_SYSTEM),
+        HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
+        AIMessage(content=json.dumps(previous, ensure_ascii=False)),
+        HumanMessage(content=feedback),
+    ]))
+    try:
+        result = _extract_json_from_text(_approval_text(out))
+    except Exception:
+        return previous  # an answer that is not JSON changes nothing; the checks still fail
+    return result if isinstance(result, dict) else previous
+
+
+def _email_text(answer: Any) -> str:
+    """Extract the single answer used by the email checks, excluding reasoning blocks."""
+    content = getattr(answer, "content", answer)
+    if isinstance(content, list) and all(isinstance(block, dict) for block in content):
+        blocks = [b for b in content if b.get("type") not in ("thinking", "redacted_thinking")]
+        if blocks and all(b.get("type") == "text" and isinstance(b.get("text"), str) for b in blocks):
+            content = "".join(b["text"] for b in blocks)
+            if len(blocks) > 1:
+                # Reassemble only one unambiguous requests object, never two separate answers.
+                try:
+                    pairs = json.loads(content, object_pairs_hook=list) if content.lstrip().startswith("{") else []
+                except ValueError:
+                    pairs = []
+                if not (len(pairs) == 1 and pairs[0][0] == "requests"
+                        and isinstance(pairs[0][1], str) and pairs[0][1].strip()):
+                    content = None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Expected a single non-empty text response from the email writer")
+    return content
+
+
+def _invoke_email_writer(llm: Any, messages: list) -> str:
+    """Retry an unusable response once, independently of transport retries and editorial rewrites."""
+    answer = with_waits(lambda: llm.invoke(messages))
+    try:
+        return _email_text(answer)
+    except ValueError:
+        return _email_text(with_waits(lambda: llm.invoke(messages)))
+
+
 def run_email_draft_agent(payload: dict[str, Any]) -> str:
     """Email Draft Agent: plain-text supplier email. payload comes from documents.email_input."""
     llm = _llm(AGENT_MODELS["email_draft"], AGENT_EFFORT["email_draft"])
     user = json.dumps(payload, ensure_ascii=False)
-    out = llm.invoke([
+    return _invoke_email_writer(llm, [
         SystemMessage(content=EMAIL_DRAFT_AGENT_SYSTEM),
         HumanMessage(content=user),
     ])
-    return out.content if hasattr(out, "content") else str(out)
 
 
 def run_evaluation_agent(
@@ -308,6 +359,15 @@ def run_evaluation_agent(
     return evaluation_markdown(supplier, result, judge=judge_label("analysis_judge")), result
 # ----- LangGraph Implementation -----
 
+def add_attempts(recorded: list[dict] | None, new: list[dict] | None) -> list[dict]:
+    """The reducer of analysis_attempts: one record for each attempt, in the order they were written.
+    An attempt recorded again replaces its record: an earlier attempt the judge was given once the
+    code checks' rewrites were used up then holds the judge's results too."""
+    by_number = {a["attempt"]: a for a in recorded or []}
+    by_number.update({a["attempt"]: a for a in new or []})
+    return [by_number[number] for number in sorted(by_number)]
+
+
 class PurchasingState(TypedDict):
     """LangGraph state definition."""
     snapshot_date: str
@@ -324,6 +384,12 @@ class PurchasingState(TypedDict):
     approval: dict[str, Any]          # the approval agent's Purpose and Justification
     approval_input: dict[str, Any]    # what the approval agent was given, for its check
     approval_check: dict[str, Any]    # checks on its text (P1-P3)
+    approval_problems: list[str]      # document numbers in its text that were not given
+    # Every draft of the purchase request with its check, the feedback waiting for the next rewrite,
+    # and the draft used when it is not the last
+    approval_attempts: list[dict]
+    approval_feedback: str
+    approval_used_attempt: int
     pr_md: str
     email_text: str                   # the email agent's text, as checked
     email_md: str                     # the email draft with its item lines and note
@@ -341,8 +407,10 @@ class PurchasingState(TypedDict):
     iteration_count: int
     correction_feedback: str
     is_valid_email: bool
-    # Every email check, for the run record only (the rewrite receives correction_feedback)
+    # Every email draft with its check: for the run record, and to choose the draft used when all
+    # of them failed (the rewrite receives correction_feedback)
     validation_log: Annotated[list[dict], operator.add]
+    email_used_draft: int               # set when an earlier draft is used for the email
     
     # History documents supplied instead of retrieved, for evaluation and training (optional)
     history_override: list[dict]
@@ -352,11 +420,11 @@ class PurchasingState(TypedDict):
     # The analysis rewrite loop: every attempt (output, checks, the feedback sent), the feedback
     # waiting for the next rewrite, how many rewrites have been made, and how many of those a
     # failed code check asked for (the judge's checks asked for the rest)
-    analysis_attempts: Annotated[list[dict], operator.add]
+    analysis_attempts: Annotated[list[dict], add_attempts]
     analysis_feedback: str
     analysis_rewrites_done: int
     analysis_code_rewrites: int
-    analysis_used_attempt: int          # set when an earlier attempt is used for the documents
+    analysis_used_attempt: int          # set when the documents use an attempt other than the last
 
 # The state keys with a reducer above: a node's update adds to them instead of replacing them
 ACCUMULATED_KEYS = ("validation_log", "document_issues", "analysis_attempts", "failed_documents")
@@ -364,10 +432,12 @@ ACCUMULATED_KEYS = ("validation_log", "document_issues", "analysis_attempts", "f
 
 def merge_update(state: dict[str, Any], update: dict[str, Any] | None) -> None:
     """One node's update folded into a state kept outside the graph (the API's run record, a
-    development run), as the graph does it: the accumulated lists are extended, every other key
-    is replaced."""
+    development run), as the graph does it: the accumulated lists are extended (the analysis
+    attempts by add_attempts), every other key is replaced."""
     for k, v in (update or {}).items():
-        if k in ACCUMULATED_KEYS:
+        if k == "analysis_attempts":
+            state[k] = add_attempts(state.get(k), v)
+        elif k in ACCUMULATED_KEYS:
             state.setdefault(k, []).extend(v)
         else:
             state[k] = v
@@ -376,6 +446,7 @@ def merge_update(state: dict[str, Any], update: dict[str, Any] | None) -> None:
 def analysis_node(state: PurchasingState):
     input_json = {
         "snapshot_date": state["snapshot_date"],
+        **documents.planning_fields(state["items"]),
         "supplier": state["supplier"],
         "items": state["items"],
     }
@@ -387,11 +458,17 @@ def analysis_node(state: PurchasingState):
             "analysis_code_rewrites": 0, "history_notes": notes}
 
 
-def _blocking_failures(checks: dict[str, dict[str, Any]]) -> list[str]:
+def _blocking_failures(checks: dict[str, dict[str, Any]], names: dict[str, str] = CHECK_NAMES) -> list[str]:
     """Blocking checks that failed, as lines for the rewrite request. A check the judge could
     not answer is not one: there is nothing to correct."""
-    return [f"{k} ({CHECK_NAMES.get(k, k)}): {v.get('detail') or ''}" for k, v in checks.items()
+    return [f"{k} ({names.get(k, k)}): {v.get('detail') or ''}" for k, v in checks.items()
             if SEVERITY.get(k) == BLOCKING and v.get("pass") is False]
+
+
+def _revision_request(failed: list[str]) -> str:
+    """The message that sends an analysis or a purchase request back: the blocking checks it failed,
+    one to a line."""
+    return ANALYSIS_REVISION_REQUEST.replace("{failures}", "\n".join(f"- {line}" for line in failed))
 
 
 def run_analysis_rewrite(input_json: dict[str, Any], docs: list[dict[str, Any]], previous: dict[str, Any],
@@ -413,58 +490,95 @@ def run_analysis_rewrite(input_json: dict[str, Any], docs: list[dict[str, Any]],
     return out
 
 
+def fewest_failures(attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    """The attempt to go on with when no rewrite is left: the one that failed the fewest blocking
+    checks; of equal ones, the fewest warnings; of those still equal, the latest. The email's
+    drafts are chosen the same way (best_email_draft)."""
+    def warnings_failed(a: dict[str, Any]) -> int:
+        return sum(1 for k, v in (a.get("checks") or {}).items()
+                   if SEVERITY.get(k) != BLOCKING and v.get("pass") is False)
+    return min(attempts, key=lambda a: (a.get("blocking_failed", 99), warnings_failed(a), -a["attempt"]))
+
+
 def evaluation_node(state: PurchasingState):
     """Checks the analysis; a blocking failure sends it back for a rewrite. The code checks and
     the judge's checks each have rewrites of their own (analysis_rewrites for each), so that
     rewrites spent on a code check leave what the judge finds its chance to be corrected.
 
     Code checks come first: if one fails and a rewrite for the code checks is left, the judge is
-    not called, as the analysis will change. Otherwise the judge's checks run too; a blocking one
-    that fails sends the analysis back while a rewrite for the judge's checks is left, with every
-    blocking failure of the attempt, a code check's included."""
+    not called, as the analysis will change. With none left, the judge is given the attempt with
+    the fewest failures (fewest_failures) among those written since it last checked one, which
+    need not be the last: a rewrite can fail more code checks than the attempt before it. A
+    blocking check of the judge's that fails sends that attempt back while a rewrite for the
+    judge's checks is left, with every blocking failure of the attempt, a code check's included.
+
+    With no rewrite left and a blocking check still failing, the documents use the attempt with
+    the fewest failures among those the judge checked, which have all had the same checks."""
     analysis, items = state["analysis_output"], state["items"]
     docs, snapshot = state.get("history_docs") or [], state["snapshot_date"]
     started = time.perf_counter()
     done, code_done = state.get("analysis_rewrites_done", 0), state.get("analysis_code_rewrites", 0)
-    code = code_checks(items, analysis, docs, snapshot)
-    code_failed = _blocking_failures(code)
-    result, sent_back_by = None, None  # the checks that ask for the rewrite: "code" or "judge"
-    if code_failed and code_done < settings.analysis_rewrites:
-        checks, failed, judged, sent_back_by = code, code_failed, False, "code"
+    earlier = state.get("analysis_attempts") or []
+    code = code_checks(items, analysis, docs, snapshot, state["supplier"])
+    failed = _blocking_failures(code)
+    this = {"attempt": done + 1, "output": copy.deepcopy(analysis), "blocking_failed": len(failed),
+            "checks": code, "judged": False, "feedback": None, "sent_back_by": None}
+    checked, result, feedback = this, None, ""  # checked: the attempt the judge is given
+    update: dict[str, Any] = {}
+    if failed and code_done < settings.analysis_rewrites:
+        feedback = _revision_request(failed)
+        this.update(feedback=feedback, sent_back_by="code")
+        update["analysis_code_rewrites"] = code_done + 1
     else:
+        if failed:
+            # No rewrite for the code checks is left. An attempt set aside here is not taken up
+            # again later: only those written since the judge last checked one are compared.
+            last_judged = max((a["judged_after"] if a.get("judged_after") else a["attempt"]
+                               for a in earlier if a.get("judged")), default=0)
+            checked = fewest_failures([a for a in earlier if not a.get("judged") and a["attempt"] > last_judged]
+                                      + [this])
+        if checked is not this:
+            # an earlier attempt failed fewer code checks: the judge is given that one, and the
+            # rewrites that follow start from it
+            this["judge_given"] = checked["attempt"]
+            checked = {**checked, "judged_after": this["attempt"]}
+            analysis, code = checked["output"], code_checks(items, checked["output"], docs, snapshot, state["supplier"])
+            update["analysis_output"] = analysis
         report, result = run_evaluation_agent(state["supplier"], items, analysis, history_docs=docs,
                                               snapshot_date=snapshot, code=code)
-        checks, failed, judged = result["checks"], _blocking_failures(result["checks"]), True
-        judge_failed = _blocking_failures({k: v for k, v in checks.items() if k not in code})
-        if judge_failed and done - code_done < settings.analysis_rewrites:
-            sent_back_by = "judge"
-    feedback = (ANALYSIS_REVISION_REQUEST.replace("{failures}", "\n".join(f"- {line}" for line in failed))
-                if sent_back_by else "")
-    attempt = {"attempt": done + 1, "output": copy.deepcopy(analysis),
-               "blocking_failed": len(failed),
-               "checks": checks, "judged": judged, "feedback": feedback or None, "sent_back_by": sent_back_by,
-               "seconds": round(time.perf_counter() - started, 2)}
-    update = {"analysis_attempts": [attempt], "analysis_feedback": feedback}
-    if sent_back_by == "code":
-        update["analysis_code_rewrites"] = code_done + 1
-    if result is not None:
+        failed = _blocking_failures(result["checks"])
+        judge_failed = _blocking_failures({k: v for k, v in result["checks"].items() if k not in code})
+        sent_back = bool(judge_failed) and done - code_done < settings.analysis_rewrites
+        feedback = _revision_request(failed) if sent_back else ""
+        checked.update(checks=result["checks"], blocking_failed=len(failed), judged=True)
+        if checked is this:
+            this.update(feedback=feedback or None, sent_back_by="judge" if sent_back else None)
+        else:  # its own feedback and sent_back_by stay: what its code checks asked for
+            checked.update(judge_feedback=feedback or None, sent_back_by_judge=sent_back)
         update.update({"evaluation_md": report, "evaluation_result": result})
+    this["seconds"] = round(time.perf_counter() - started, 2)
+    records = [this] if checked is this else [checked, this]
+    update.update({"analysis_attempts": records, "analysis_feedback": feedback})
     if not feedback and failed:
-        # Rewrites used up and still failing: the documents use the attempt with the fewest blocking
-        # failures (a later one can be worse, for example findings renumbered and citations broken).
-        tried = (state.get("analysis_attempts") or []) + [attempt]
-        best = min(tried, key=lambda a: (a.get("blocking_failed", 99), a["attempt"]))
-        if best["attempt"] != attempt["attempt"]:
+        # Rewrites used up and still failing: the documents use the attempt with the fewest
+        # failures among those the judge checked (a later one can be worse, for example findings
+        # renumbered and citations broken). One the judge was not given has had the code checks
+        # only, so its count cannot be set against theirs.
+        best = fewest_failures([a for a in add_attempts(earlier, records) if a.get("judged")])
+        if best["attempt"] != checked["attempt"]:
             best_report, best_result = run_evaluation_agent(state["supplier"], items, best["output"],
                                                             history_docs=docs, snapshot_date=snapshot)
-            update.update({"analysis_output": best["output"], "analysis_used_attempt": best["attempt"],
-                           "evaluation_md": best_report, "evaluation_result": best_result})
+            update.update({"analysis_output": best["output"], "evaluation_md": best_report,
+                           "evaluation_result": best_result})
+        if best["attempt"] != this["attempt"]:
+            update["analysis_used_attempt"] = best["attempt"]
     return update
 
 
 def rewrite_node(state: PurchasingState):
     """The analysis agent corrects what the checks found."""
     out = run_analysis_rewrite({"snapshot_date": state["snapshot_date"], "supplier": state["supplier"],
+                                **documents.planning_fields(state["items"]),
                                 "items": state["items"]}, state.get("history_docs") or [],
                                state["analysis_output"], state["analysis_feedback"])
     return {"analysis_output": out, "analysis_rewrites_done": state.get("analysis_rewrites_done", 0) + 1}
@@ -494,21 +608,48 @@ def approval_node(state: PurchasingState):
     if documents.items_to_request(items, analysis, state["snapshot_date"]):
         payload = documents.approval_input(state["supplier"], items, analysis, docs, state["snapshot_date"])
         approval = run_approval_agent(payload)
+    return {"approval_input": payload, **_request_with(state, approval or {})}
+
+def _request_with(state: PurchasingState, approval: dict[str, Any]) -> dict[str, Any]:
+    """Render the draft and collect P3 problems for the rewrite loop."""
     md, problems = documents.render_purchase_request(
-        state["supplier"], state["snapshot_date"], items, analysis, docs, approval, state.get("run_id") or "")
-    return {"approval": approval or {}, "approval_input": payload, "pr_md": md,
-            "document_issues": [f"purchase request: {p}" for p in problems]}
+        state["supplier"], state["snapshot_date"], state["items"], state["analysis_output"],
+        state.get("history_docs") or [], approval, state.get("run_id") or "")
+    return {"approval": approval, "pr_md": md, "approval_problems": problems}
 
 def approval_check_node(state: PurchasingState):
-    """Checks on the purchase request's text, added to the quality-check document. Runs beside
-    the email steps, since nothing waits for it."""
-    if not state.get("approval"):
-        return {}
-    problems = [p.removeprefix("purchase request: ") for p in state.get("document_issues") or []
-                if p.startswith("purchase request: ")]
+    """Checks on the purchase request's text, added to the quality-check document. A blocking
+    failure sends the text back while a rewrite is left (approval_rewrites); with none left, the
+    request is the draft with the fewest blocking failures (fewest_failures). Runs beside the email
+    steps, since nothing waits for it."""
+    problems = state.get("approval_problems") or []
+    issues = lambda found: [f"purchase request: {p}" for p in found]  # noqa: E731
+    if not state.get("approval") and not state.get("approval_input"):
+        return {"document_issues": issues(problems)}
     result = approval_checks(state.get("approval_input") or {}, state["approval"], problems,
                              judge=judge_for("approval_judge"), retries=settings.judge_retries)
-    return {"approval_check": result}
+    failed = _blocking_failures(result["checks"], APPROVAL_CHECK_NAMES)
+    attempts = list(state.get("approval_attempts") or [])
+    this = {"attempt": len(attempts) + 1, "approval": state["approval"], "pr_md": state["pr_md"], "problems": problems,
+            "checks": result["checks"], "result": result, "blocking_failed": len(failed), "feedback": ""}
+    attempts.append(this)
+    if failed and len(attempts) <= settings.approval_rewrites:
+        this["feedback"] = _revision_request(failed)
+        return {"approval_check": result, "approval_attempts": attempts, "approval_feedback": this["feedback"]}
+    used = fewest_failures(attempts) if failed else this
+    update = {"approval": used["approval"], "pr_md": used["pr_md"], "approval_check": used["result"],
+              "approval_attempts": attempts, "approval_feedback": "", "document_issues": issues(used["problems"])}
+    if used is not this:
+        update["approval_used_attempt"] = used["attempt"]
+    return update
+
+def approval_rewrite_node(state: PurchasingState):
+    """The purchase request's text, rewritten with the checks it failed."""
+    return _request_with(state, run_approval_rewrite(state["approval_input"], state["approval"],
+                                                     state["approval_feedback"]))
+
+def after_approval_check(state: PurchasingState):
+    return "approval_rewrite" if state.get("approval_feedback") else "end"
 
 def finish_node(state: PurchasingState):
     """Runs once the evaluation and both document branches are done. The purchase request's red
@@ -527,7 +668,8 @@ def finish_node(state: PurchasingState):
                   first=not_made + documents.rewrite_limit_note(evaluation, "This analysis was")),
               "pr_md": documents.fill_check_notes(
                   state.get("pr_md") or "", [evaluation, state.get("approval_check") or {}],
-                  first=documents.rewrite_limit_note(evaluation, "This purchase request is based on an analysis"))
+                  first=documents.rewrite_limit_note(evaluation, "This purchase request is based on an analysis")
+                  + documents.rewrite_limit_note(state.get("approval_check"), "The text of this purchase request was"))
               if state.get("pr_md") else ""}  # no purchase request when every item is still Low
     if state.get("evaluation_result"):
         md = evaluation_markdown(state["supplier"], state["evaluation_result"], judge=judge_label("analysis_judge"),
@@ -539,7 +681,7 @@ def finish_node(state: PurchasingState):
     if state.get("email_md"):
         # the note lists the warnings; a blocking check still failed is in the note already (email_doc_node)
         warnings = {c: v for c, v in ((state.get("email_check") or {}).get("checks") or {}).items()
-                    if v.get("severity") != BLOCKING}
+                    if v.get("severity") != BLOCKING and v.get("pass") is False}
         update["email_md"] = documents.fill_check_notes(state["email_md"], [{"checks": warnings}])
     return update
 
@@ -551,45 +693,87 @@ def email_draft_node(state: PurchasingState):
     if state.get("correction_feedback") and state["iteration_count"] > 0:
         llm = _llm(AGENT_MODELS["email_rewrite"], AGENT_EFFORT["email_rewrite"])
         feedback_prompt = EMAIL_REVISION_REQUEST_TEMPLATE.replace("{feedback}", state["correction_feedback"])
-        out = llm.invoke([
+        email_text = _invoke_email_writer(llm, [
             SystemMessage(content=EMAIL_DRAFT_AGENT_SYSTEM + EMAIL_REVISION_SYSTEM_SUFFIX),
             HumanMessage(content=json.dumps(payload, ensure_ascii=False) + feedback_prompt),
         ])
-        email_text = out.content if hasattr(out, "content") else str(out)
     else:
         email_text = run_email_draft_agent(payload)
     return {"email_text": email_text, "iteration_count": state.get("iteration_count", 0) + 1}
 
-LEAK_KEYWORDS = ["stock level", "weeks to oos", "risk level", "internal analysis", "replenishment timeline", "wks_to_oos"]
+
+LEAK_KEYWORDS = ["weeks to oos", "risk level", "internal analysis", "replenishment timeline", "wks_to_oos",
+                 "snapshot_date", "planning_date"]
+_BUYER_STOCK_LEVEL = re.compile(
+    r"\b(?:our|the (?:buyer|company)['’]s)\s+(?:(?:current|own|available|warehouse|existing|internal)\s+)*stock\s+levels?\b"
+    r"|\bstock\s+levels?\s+(?:(?:that|which)\s+)?(?:we\b|(?:at|in|of)\s+our\b)",
+    re.IGNORECASE,
+)
+
+
+def email_internal_terms(text: str) -> list[str]:
+    """Block clear buyer references. E1 resolves ownership in other stock enquiries."""
+    lower = text.lower()
+    terms = [k for k in LEAK_KEYWORDS if k in lower]
+    if _BUYER_STOCK_LEVEL.search(text):
+        terms.insert(0, "stock level")
+    return terms
+
+
+def figures_not_given(text: str, payload: dict[str, Any]) -> list[str]:
+    """E8 checks numeric tokens. E2 checks which item, unit and date they describe."""
+    numbers = lambda s: re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", s)  # noqa: E731
+    plain = lambda n: n.replace(",", "").lstrip("0") or "0"  # noqa: E731
+    # The private clock alone cannot authorize a new quantity or date in the enquiry.
+    enquiry = {k: v for k, v in payload.items() if k not in ("snapshot_date", "planning_date")}
+    given = {plain(n) for n in numbers(json.dumps(enquiry, ensure_ascii=False))}
+    return list(dict.fromkeys(n for n in numbers(text or "") if plain(n) not in given))
 
 
 def check_email(email_text: str, other_refs: list[dict], payload: dict[str, Any]) -> dict[str, Any]:
     """The check on the email agent's own text (the item lines, written in code, are not part of
-    it). In code: internal terms, and items outside the email named by name or code. Then the
-    email judge (AGENT_MODELS["email_judge"]), one call for E1-E7 against the email agent's input
-    (payload): E1-E3 are blocking, E4-E7 warnings. Returns passed (no blocking check failed),
-    check (keywords, items or judge), feedback (the reasons of the blocking checks failed) and,
-    when the judge ran, result (its verdicts)."""
+    it). In code: internal terms, items outside the email named by name or code, and figures its
+    input does not hold. Then the email judge (AGENT_MODELS["email_judge"]), one call for E1-E7
+    against the email agent's input (payload); quality_checks.SEVERITY says which are blocking.
+    Returns passed (no blocking check failed), check (keywords, items, figures or judge), problems
+    (code findings, distinct failures and unanswered blocking checks), feedback and raw verdicts."""
     email = documents.email_for_check(email_text)
-    leaks = [k for k in LEAK_KEYWORDS if k in email.lower()]
-    if leaks:
-        return {"passed": False, "check": "keywords", "feedback": f"Found internal terminology: {', '.join(leaks)}"}
+    leaks = email_internal_terms(email)
     named = documents.items_named(email, other_refs)
+    found = [f"Found internal terminology: {', '.join(leaks)}."] if leaks else []
     if named:
-        return {"passed": False, "check": "items",
-                "feedback": f"Names {', '.join(named)}, which {'is' if len(named) == 1 else 'are'} not part of this "
-                            f"order; leave {'it' if len(named) == 1 else 'them'} out."}
+        found.append(f"Names {', '.join(named)}, which {'is' if len(named) == 1 else 'are'} not part of this "
+                     f"order; leave {'it' if len(named) == 1 else 'them'} out.")
+    wrong = figures_not_given(email, payload)
+    if wrong:
+        found.append(f"States {', '.join(wrong)}, which the enquiry does not give; use only the quantities, dates "
+                     "and other figures given.")
+    if found:
+        return {"passed": False, "check": "keywords" if leaks else "items" if named else "figures",
+                "problems": len(leaks) + len(named) + len(wrong),
+                "feedback": " ".join(found)}
     requests = documents.email_parts(email_text)[0]["requests"]
     result = email_checks(payload, requests, judge=judge_for("email_judge"), retries=settings.judge_retries)
-    reasons = [str(result["checks"][c].get("note") or result["checks"][c].get("detail") or "").strip()
-               for c in result["failed"]]
-    return {"passed": not result["failed"], "check": "judge", "feedback": " ".join(r for r in reasons if r),
-            "result": result}
+    # Preserve raw verdicts. Collapse only identical evidence and feedback for a real failure.
+    # A missing answer still counts separately, even if several checks timed out together.
+    reasons = {}
+    unchecked = 0
+    for cid in result["failed"]:
+        finding = result["checks"][cid]
+        if finding["pass"] is None:
+            unchecked += 1
+            continue
+        detail = str(finding.get("detail") or "").strip()
+        reason = str(finding.get("note") or "").strip() or detail
+        reason = reason or f"Review {EMAIL_CHECK_NAMES[cid]}."
+        reasons[detail, reason] = reason
+    return {"passed": not result["failed"], "check": "judge", "problems": len(reasons) + unchecked,
+            "feedback": " ".join(reasons.values()), "result": result}
 
 
 def validator_node(state: PurchasingState):
     """The email's check (check_email); a blocking failure sends the email back to be rewritten.
-    The judge's verdicts on the draft are kept: those on the last draft give the warnings in the
+    The judge's verdicts on the draft are kept: those on the draft used give the warnings in the
     email's note and the email's part of the quality-check document."""
     refs = documents.email_other_items(state["snapshot_date"], state["items"], state["analysis_output"])
     payload = documents.email_input(state["snapshot_date"], state["supplier"], state["items"], state["analysis_output"])
@@ -597,24 +781,44 @@ def validator_node(state: PurchasingState):
     return {"is_valid_email": res["passed"], "correction_feedback": res["feedback"],
             "email_check": res.get("result") or {},  # none when code stopped the draft
             "validation_log": [{"attempt": state.get("iteration_count", 0), "check": res["check"],
-                                "passed": res["passed"], "feedback": res["feedback"]}]}
+                                "passed": res["passed"], "problems": res["problems"], "feedback": res["feedback"],
+                                "email_text": state["email_text"], "result": res.get("result") or {}}]}
+
+def best_email_draft(log: list[dict[str, Any]]) -> dict[str, Any]:
+    """The draft to use when every one failed a blocking check: the fewest problems, as for the
+    analysis (a later draft can be worse). One that code stopped comes after any that reached the
+    judge: it holds internal data or an item outside the order for certain, and its other checks were
+    not run. Equal ones: the fewest warnings, then the latest."""
+    return min(log, key=lambda d: (d["check"] != "judge", d["problems"],
+                                   len((d.get("result") or {}).get("warnings") or []), -d["attempt"]))
 
 def should_continue(state: PurchasingState):
-    if state.get("is_valid_email") or state.get("iteration_count", 0) >= 3:
+    if state.get("is_valid_email") or not state.get("correction_feedback") or state.get("iteration_count", 0) >= 3:
         return "email_doc"
     return "email_draft"
 
 def email_doc_node(state: PurchasingState):
     """The email draft: everything but the requests is written in code (greeting, purpose, item
     lines, closing, signature, draft note); the check sees only the agent's requests. When the
-    last draft still failed a blocking check, it is kept and the draft note says why."""
-    failure = "" if state.get("is_valid_email") else (state.get("correction_feedback") or "the reason was not recorded")
-    md, problems = documents.render_email(state.get("email_text") or "", state["items"], state["analysis_output"],
-                                          state["supplier"], check_failure=failure,
-                                          drafts=state.get("iteration_count", 0))
+    last draft still failed a blocking check, the email is the draft with the fewest problems
+    (best_email_draft) and the draft note says what is left in it."""
+    update, failure, text = {}, "", state.get("email_text") or ""
+    # Keep a corrected draft awaiting review instead of reverting to a known failure.
+    if not state.get("is_valid_email") and state.get("correction_feedback"):
+        failure = state["correction_feedback"]
+        best = best_email_draft(state["validation_log"]) if state.get("validation_log") else None
+        if best and best["attempt"] != state.get("iteration_count", 0):
+            text, failure = best["email_text"], best["feedback"]
+            update = {"email_text": text, "email_check": best["result"], "correction_feedback": failure,
+                      "email_used_draft": best["attempt"]}
+    selected = update.get("email_check", state.get("email_check")) or {}
+    unchecked = [cid for cid, check in selected.get("checks", {}).items() if check["pass"] is None]
+    md, problems = documents.render_email(text, state["items"], state["analysis_output"], state["supplier"],
+                                          check_failure=failure, drafts=state.get("iteration_count", 0),
+                                          unchecked=unchecked)
     if failure:
         problems = problems + [f"the email check still failed after the last rewrite: {failure}"]
-    return {"email_md": md, "document_issues": [f"email: {p}" for p in problems]}
+    return {**update, "email_md": md, "document_issues": [f"email: {p}" for p in problems]}
 
 # Build the graph.
 # The analysis is checked, and rewritten on a blocking failure (code or judge), before any
@@ -629,13 +833,15 @@ def email_doc_node(state: PurchasingState):
 # longer branch. The email's input comes from the analysis and code's figures, not from the
 # purchase request, so neither branch needs the other.
 
-# The purchase request and its check
+# The purchase request, its check and its rewrite after a blocking failure
 pr_flow = StateGraph(PurchasingState)
 pr_flow.add_node("approval", instrument("approval", approval_node))
 pr_flow.add_node("approval_check", instrument("approval_check", approval_check_node))
+pr_flow.add_node("approval_rewrite", instrument("approval_rewrite", approval_rewrite_node))
 pr_flow.set_entry_point("approval")
 pr_flow.add_edge("approval", "approval_check")
-pr_flow.add_edge("approval_check", END)
+pr_flow.add_conditional_edges("approval_check", after_approval_check, {"approval_rewrite": "approval_rewrite", "end": END})
+pr_flow.add_edge("approval_rewrite", "approval_check")
 pr_graph = pr_flow.compile()
 
 # The supplier email: the draft, its check in code and by the email judge (a blocking failure
@@ -650,8 +856,9 @@ email_flow.add_conditional_edges("validator", should_continue, {"email_draft": "
 email_flow.add_edge("email_doc", END)
 email_graph = email_flow.compile()
 
-PR_KEYS = ("approval", "approval_input", "pr_md", "approval_check")
-EMAIL_KEYS = ("email_text", "email_md", "email_check", "iteration_count", "correction_feedback", "is_valid_email")
+PR_KEYS = ("approval", "approval_input", "pr_md", "approval_check", "approval_attempts", "approval_used_attempt")
+EMAIL_KEYS = ("email_text", "email_md", "email_check", "email_used_draft", "iteration_count", "correction_feedback",
+              "is_valid_email")
 ADDED_KEYS = ("document_issues", "validation_log")  # lists both branches add to
 
 
@@ -702,8 +909,7 @@ documents_flow.add_edge("email", END)
 documents_graph = documents_flow.compile()
 
 # What the documents step hands back to the main graph
-DOCUMENT_KEYS = ("report_md", "approval", "approval_input", "approval_check", "pr_md",
-                 "email_text", "email_md", "email_check", "iteration_count", "correction_feedback", "is_valid_email")
+DOCUMENT_KEYS = ("report_md", *PR_KEYS, *EMAIL_KEYS)
 
 
 def documents_node(state: PurchasingState):
@@ -737,7 +943,8 @@ purchasing_graph = workflow.compile()
 STEP_NAMES = {
     "analysis": "the analysis", "evaluation": "the checks on the analysis", "rewrite": "the rewrite of the analysis",
     "report": "the analysis report", "approval": "the purchase request",
-    "approval_check": "the check on the purchase request", "email_draft": "the supplier email",
+    "approval_check": "the check on the purchase request",
+    "approval_rewrite": "the rewrite of the purchase request", "email_draft": "the supplier email",
     "validator": "the check on the supplier email", "email_doc": "the assembly of the supplier email",
 }
 
@@ -762,11 +969,17 @@ def document_sections(state: dict[str, Any]) -> str:
     if "pr" in failed:
         md += "\n## Purchase Request Text\n\n" + failed["pr"]
     elif state.get("approval_check"):
-        md += approval_markdown(state["approval_check"])
+        md += approval_markdown(state["approval_check"], drafts=len(state.get("approval_attempts") or []),
+                                used=state.get("approval_used_attempt"))
     if "email_draft" in failed:
         md += "\n## Supplier Email\n\n" + failed["email_draft"]
     elif state.get("email_check"):
-        md += email_markdown(state["email_check"], state.get("is_valid_email"), state.get("iteration_count", 0))
+        md += email_markdown(state["email_check"], state.get("is_valid_email"), state.get("iteration_count", 0),
+                             used=state.get("email_used_draft"))
+    elif state.get("email_md") and not state.get("is_valid_email"):  # every draft was stopped by code
+        md += ("\n## Supplier Email\n\n"
+               f"**Blocking checks:** still failed after the last rewrite ({state.get('iteration_count', 0)} "
+               f"drafts): {state.get('correction_feedback') or 'the reason was not recorded'}\n")
     return md
 
 

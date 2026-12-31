@@ -24,7 +24,9 @@ the pipeline's real analysis request.
 
 ## 1. Why this was measured
 
-The analysis agent runs on `gpt-6.1-sol` through an API. Serving a model in-house would keep the
+The reference analysis writer for this experiment was `gpt-6.1-sol` via API.
+The [current analysis writer](model_selection.md) is `gpt-6.2-sol` at medium effort.
+Serving a model in-house would keep the
 analysis input (every item's figures and every history document) away from model companies, fix
 the cost, and remove the dependence on an outside API. This
 measurement answers the serving half:
@@ -186,5 +188,5 @@ At bf16 the model does not fit a 24 GB L4; at fp8 it does, with room for the KV 
   per second across 16 requests.
 - **The model side is not.** The same checks put the best open model at 13–15 of 25 against Sol's
   24, and fine-tuning did not close the gap.
-- **So production stays on `gpt-6.1-sol` for now**, and serving is
-  the measured option if an open model closes the gap.
+- The experiment supported retaining the API writer at the time. These measurements
+  provide a serving baseline for future open models.

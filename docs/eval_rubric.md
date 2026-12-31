@@ -1,8 +1,7 @@
 # Quality checks
 
 Every draft the pipeline writes is checked before the buyer sees it: the analysis, the purchase
-request and the supplier email. There are 36 checks. They are not 36 separate rules: each one is
-a way of testing one of six criteria, set out below. The definitions are in
+request and the supplier email. The 35 checks test the seven criteria below. The definitions are in
 `services/quality_checks.py`; the email's check in code is in `check_email` in `services/agents.py`.
 
 See [pipeline inputs, responses and prompt safeguards](pipeline_io_and_checks.md)
@@ -25,23 +24,58 @@ the example run:
 
 | Field | Read by | What is checked |
 |---|---|---|
-| `question` (the sentence) | The judge | Whether it reveals anything internal, and whether it follows from the facts it cites |
-| `ask` | Code | Only questions marked `supplier` are passed on to the email |
+| `question` (the sentence) | Analysis judge (J5) | Whether its premises are sound and the cited findings support asking it. Internal reasons may appear in the buyer's report |
+| `ask` | Code | Only supplier questions are considered. Code drops questions linked solely to items outside the enquiry. |
 | `items` (item codes) | Code | Each code is in the stock data the run started from |
 | `findings` (fact numbers) | Code | Each number is a fact in the same answer, about the same items or the supplier |
+
+The email writer, rewrite step and judge use `planning_date` as today when supplied. The
+inventory review stays private. E8 excludes this field when checking numeric
+tokens, so its digits alone cannot justify figures in the supplier enquiry.
+
+The email writer receives the full text of each selected question, including any
+internal reason for asking. E1 checks that the email omits internal information.
+E4 checks that the email still asks for the information the buyer needs for this order.
 
 The same holds for the rest of the form. A fact carries the numbers of the documents it comes
 from, or a mark that it comes from the stock figures. A proposed change carries its old and new
 value. The figures after a change are given as values, which code works out again by its own
 rules and compares one by one.
 
-So code never has to understand a sentence. It checks that the fields point at things that
-exist, that they agree with each other and that the arithmetic holds. What a sentence says is
-left to the judge, a model that did not write it.
+Code checks references, consistency and arithmetic. C10 also recognises a limited set of
+explicit order and regular arrival date pairs in stock findings for a single item. Unrecognised
+phrasing causes no automatic rejection. J4 reads the whole analysis, including these findings.
+
+From `analysis-v2.4`, each item in the judge input groups `original` figures with the
+`proposed` position if the suggested changes are applied. J3 still evaluates those proposals.
+`proposed.regular_arrival_date` is the planned order date plus lead time. It can be later than
+the date stock runs out. A missing schedule yields no arrival for comparison.
 
 The sentences themselves stay free. An analysis of one order may refer to the supplier's other
 items when their history says something about the supplier, and it may reason about what a
 document leaves unsaid. The form fixes what has to be exact and leaves the reasoning open.
+
+<a id="conditional-quantities"></a>
+
+### When the requested quantity depends on a condition
+
+In [case 31](design_decisions.md#purchase-conditions), the arithmetic behind the
+larger quantity holds even if the supplier refuses to waive the linked purchase.
+Read the quantity and its conditions together.
+
+- **Analysis.** C5 checks the arithmetic. J3a and J3b check the demand basis and
+  amount. J5 checks assumptions in questions and actions. J6 checks the proposed sequence.
+- **Purchase request.** Changing “subject to approval” to “approved” changes the
+  meaning even if every number is correct (P1a). Assigning the fallback quantity to
+  the wrong item is a numerical error (P1b). A correct citation alone proves neither.
+- **Supplier enquiry.** The buyer can ask whether the requested item is available
+  on its own. E4 checks coverage of the supplier questions within scope. E1, E3 and E7
+  check for internal details, out-of-scope products and purchase commitments respectively.
+
+The [request input test](../tests/test_purchase_request.py) checks that linked facts
+survive filtering. The [email tests](../tests/test_email_checks.py) check the supplier
+question selection. These checks do not establish that every generated draft retains
+all relevant conditions or that an approval has been granted.
 
 ## Three terms
 
@@ -51,7 +85,49 @@ document leaves unsaid. The form fixes what has to be exact and leaves the reaso
   action. Each rests on facts.
 - **Assumption:** something a judgement relies on that the documents and the figures do not say.
 
-## The six criteria
+## Shared analysis assumptions
+
+The analysis writer and judge use the same **PURCHASING RULES** section in
+[`prompts/analysis.md`](../prompts/analysis.md). The analysis judge reads it before the case
+inputs even when history is empty. The run record includes the shared text in both prompts.
+
+- UK sales and planning for delivery to the UK are company context. A specific destination,
+  a change in demand or the market of an unspecified forecast still needs evidence.
+- The displayed latest order date is floored at the planning date. Quoting that date is valid.
+  A due or overdue order has no waiting time. J4 checks the dates and J6 checks the sequence.
+- Count the overlap with the 26 weeks from regular arrival. Any permitted pre-arrival margin
+  requires an explanation and confirmation. A demand increase ending before arrival cannot
+  justify a larger regular order.
+
+## Lead-time decisions
+
+The [purpose of review](design_decisions.md#buyer-decision) is to help the buyer identify the
+risk, see what remains uncertain and act before the order deadline. The buyer retains authority
+to place the order. Evaluate the duration in a notice separately from its applicability to this
+order. The default is 18 weeks. No single delay is prescribed when the source leaves its duration open.
+
+| Evidence or proposal | Expected treatment | Checks |
+|---|---|---|
+| Supplier specifies four extra weeks and this order is in scope | With no other adjustment, the expected lead time is 22 weeks. Check the dates and exceptions that establish coverage. | J1a, J1c, J3a–c for proposals |
+| The extension is known but coverage of this order is unclear | A targeted question or action can justify keeping 18 weeks provisionally. Check that it addresses the uncertainty and that the plan meets the order deadline and covers any critical shortage. | J2a/b, J5, J6 |
+| Disruption is real, duration unknown | A provisional allowance needs a reason for its size, explicit uncertainty and confirmation. Keeping the baseline can also be defensible if the draft addresses the open risk and protects the order deadline. | J2a/b, J3a–b for proposals, J6 |
+| A number is added without a basis | Reject an unexplained duration even if the resulting dates are internally consistent. | J3b |
+| A planning estimate is reported as supplier-confirmed | Reject the unsupported claim. A false premise confined to a question or action belongs to J5. | J1a or J5 |
+| One disruption is counted in both supplier and item allowances | Reject the double count. Distinct delays need an explanation of how they combine. | J3b |
+| Risk, shortage or latest order date contradicts the proposed lead time | Recompute and reject inconsistent structured figures. Check prose against the corresponding stock position. | C10 for structured figures and explicit regular date pairs, J4 for the full context |
+
+Use the check that explains the error once. The table lists relevant checks, not cumulative
+penalties. J3 assesses proposed changes. If a draft ignores an open issue entirely, J2 covers
+the omission. Under `analysis-v2.3`, a question, proposed change or action can address
+a supplier-wide risk. A buyer who will reconcile the documents before dispatch and have
+discrepancies corrected has a concrete response to recurring paperwork errors. Simply noting
+past holds leaves that risk open. Assess each unresolved problem separately.
+
+A pass records the checks performed on that draft. It does not certify the delivery date.
+[Case 24](design_decisions.md#case-24) shows how the same evidence can support two
+estimates with different operational consequences.
+
+## The seven criteria
 
 Each table lists the checks that test the criterion, in whichever draft they apply to. IDs
 beginning with C and J belong to the analysis, P to the purchase request, E to the supplier email.
@@ -63,32 +139,38 @@ not name.
 
 | ID | Passes when | By | Severity |
 |---|---|---|---|
-| J1a | Every statement about supplier or item history is found in the documents given | Judge | Blocking |
-| J1b | No statement changes what a document says: a three-week hold stays a three-week hold | Judge | Blocking |
-| J1c | No document's content is attached to a supplier or item it does not name | Judge | Blocking |
-| J8 | Facts state facts only, with no view of what they mean for the order | Judge | Warning |
-| P1a | The purchase request adds no fact, risk or assessment that its input does not give | Judge | Warning |
-| P1b | The purchase request quotes figures as given, with no word that judges them | Judge | Warning |
-| P1c | Where the purchase request uses other words, the meaning stays the same ("about 60%" is not "60%") | Judge | Warning |
-| E2 | The email says nothing about the supplier's past that the questions passed on to it do not say: no problem, cause, date, item or extent added, none made larger or smaller, and none the supplier reports fixed presented as continuing | Judge | Blocking |
+| J1a | The account preserves each historical fact, including dates, figures, negation, qualifications, sales channels and whether events were planned or completed | Judge | Blocking |
+| J1b | Each historical finding cites the documents that actually support it. A related document with the right supplier and item can still be the wrong source. Stock facts need no history citation | Judge | Blocking |
+| J1c | The text, including the summary, attributes each event to the supplier and items the source names. Correct item codes alone do not suffice | Judge | Blocking |
+| J8 | Facts state facts only, with no judgement of the analysis's own; an assessment a document itself makes may be reported as that document's | Judge | Warning |
+| P1a | Apply the writer's [approval scope](../prompts/approval_request.md#L37) to findings, changes and actions. Flag omitted conditions or actions needed for this purchase. Check stated actions against the input. Preserve facts, timing, qualifiers and certainty. Reject unsupported judgments. Use the planning date for current actions. An overdue order may be placed today, but its deadline has passed. | Judge | Blocking |
+| P1b | Amounts, units and dates match the correct item and purpose. Equivalent formats pass | Judge | Blocking |
+| P1c | Each Justification entry cites the sources of document-derived facts and reasons it states explicitly. Documents linked to a change or action are optional unless needed for such a claim. Accept other relevant support and reject unrelated sources. | Judge | Blocking |
+| E2 | Claims about history, quantities, dates, units and conditions match the item, purpose and certainty in the input. A question about feasibility does not assert agreement | Judge | Blocking |
 
 ### 2. Judgements follow from facts
 
 Every judgement names the facts it rests on, and follows from them. Where it relies on an
 assumption, it says so and raises the point for confirmation. A document that forecasts 25% more
-sales through the summer says nothing about an order that arrives in September: a larger quantity
-resting on it has to say that this is assumed and is to be confirmed.
+sales through the summer is no reason for a larger order that arrives in September, and an order that
+arrives in the middle of the summer is raised for the weeks that are left; counting earlier weeks too
+needs a stated reason and the buyer's confirmation, but stock that higher demand before the arrival
+will have used up is not made up by a larger order: that demand will have passed. The arrival meant
+here is the date the order is planned to arrive: the recommended latest order date plus the item's
+lead time, or the planning date plus the lead time where that order date has passed. The suggested
+quantity covers the 26 weeks from that date. Code works out the date for each item whose quantity is
+changed and gives it to the judge.
 
 | ID | Passes when | By | Severity |
 |---|---|---|---|
 | C2 | Every item code in the answer's code fields is in the stock data | Code | Blocking |
 | C4 | Every fact names documents that were given and apply to what it is about, or the stock figures; every judgement cites at least one fact that exists and concerns its items or the supplier | Code | Blocking |
-| P3 | The purchase request cites only documents that were given | Code | Blocking |
-| J3a | Each proposed change goes the way its facts point: longer or shorter, more or less | Judge | Blocking |
-| J3b | Each proposed change is the size its facts support, and its reason explains that size; a size the documents do not give is stated as an estimate to be confirmed | Judge | Blocking |
-| J3c | No item the same reason applies to is left without the change, unless the facts support leaving it out | Judge | Blocking |
-| J6 | Each question and action follows from the facts it cites | Judge | Warning |
-| J2c | No question presumes a problem the inputs do not show | Judge | Warning |
+| P3 | Each entry supplies source_document_ids as an array of allowed integer document IDs. Code rejects inline citations and missing fields and displays each source once per entry | Code | Blocking |
+| J3a | The proposed change is justified for this order and goes in the right direction. Demand in another market or an uplift ending before arrival cannot alone justify a larger UK order | Judge | Blocking |
+| J3b | For a justified direction, the size follows from supported inputs or an explained estimate subject to confirmation. Read `calculation` and `reason` together. Reject unsupported multipliers and circular reasoning. Count delays once. Apply seasonal uplift only to affected weeks of the 26 weeks from planned arrival, allowing a margin of up to two pre-arrival weeks | Judge | Blocking |
+| J3c | When a document is the reason for a change to a lead time or a quantity, every item it names (every item, if it speaks of all the supplier's products) gets the change it calls for, or the facts support leaving it out. Where the document concerns only some products and names no item, which items were changed is not asked | Judge | Blocking |
+| J5 | Questions and actions have sound premises and follow from the findings they cite. Preventive checks and confirmation of closure are valid. Any assumed recurrence is explicit | Judge | Blocking |
+| J6 | Each order action has clear timing relative to placement and is feasible by the deadline. Critical items have a workable way to cover the gap | Judge | Blocking |
 
 ### 3. Figures equal the code's calculation
 
@@ -98,10 +180,11 @@ in a sentence, has to equal it.
 | ID | Passes when | By | Severity |
 |---|---|---|---|
 | C3 | Each quantity change starts from the quantity the pipeline suggested | Code | Blocking |
-| C5 | Each change adds up: a lead time above zero, one final lead time per item, the new quantity equal to the old one times the factor, rounded up | Code | Blocking |
-| C10 | For each item whose lead time changes, the lead time, risk level, gap and latest order date in the answer equal the code's own recalculation | Code | Blocking |
+| C5 | Each lead time is positive and unique per item. Each proposed quantity equals its arithmetic expression rounded up once. Only the separate multiplier check allows rounding tolerance | Code | Blocking |
+| C10 | For each item whose lead time changes, the lead time, risk level, gap and latest order date in the answer equal the code's own recalculation. Check explicit regular arrival dates even without a lead-time change when the order date and single-item stock basis match | Code | Blocking |
 | C9 | Every "old → new" pair written in a sentence is one of the proposed changes | Code | Blocking |
-| J4 | Every stock figure, date and risk level quoted in a sentence matches the item's figures after the changes | Judge | Blocking |
+| J4 | Stock figures, dates, risk and urgency agree with the relevant original or revised position. A shortage runs from stockout to regular arrival. Securing cover by stockout is valid | Judge | Blocking |
+| E8 | Every numeric token in the requests occurs in the input outside `snapshot_date` and `planning_date`. E2 checks the item and the meaning of each figure and date | Code | Blocking |
 
 ### 4. No Critical item is left without an action
 
@@ -110,8 +193,8 @@ An item is Critical when its stock runs out before a new order can arrive.
 | ID | Passes when | By | Severity |
 |---|---|---|---|
 | C6 | Each item that is Critical after recalculation has an action listing its code and citing a stock fact about it | Code | Blocking |
-| C7 | The summary names every Critical item | Code | Warning |
-| E6 | For each Critical item the email asks for the earliest dispatch, or a delivery sooner than the standard lead time | Judge | Warning |
+| C7 | The summary names every Critical item | Code | Blocking |
+| E6 | Each item in `ask_earliest_dispatch` has an earliest dispatch or equivalent early supply enquiry. One combined question can suffice | Judge | Blocking |
 
 ### 5. No problem in the history is left out
 
@@ -120,86 +203,94 @@ in a question, a change or an action, and reaches the supplier where it is the s
 
 | ID | Passes when | By | Severity |
 |---|---|---|---|
-| J2a | A supplier problem in the history that matters for ordering is raised in at least one question | Judge | Warning |
-| J2b | An item problem in the history that matters for ordering is raised in at least one question | Judge | Warning |
-| J7 | No document left unused by every question, change and action describes a problem this order has to deal with | Judge | Warning |
-| E4 | The email asks every question passed on for the supplier, and none about an item outside the order | Judge | Warning |
+| J2a | A question, proposed change or action addresses each unresolved supplier-wide risk to this order's timing or quantity. If the affected items are unclear, the plan includes a step to identify them | Judge | Blocking |
+| J2b | Each unresolved material item issue is addressed by a question, change or action. A limited demand change needs a question or action even if quantity stays unchanged | Judge | Blocking |
+| E4 | The requests cover availability, lead time, commercial terms and all in-scope answers, including specific quantities, costs and deadlines. One question may cover several needs. E3 handles excluded items and E6 handles urgent supply itself | Judge | Blocking |
 
 ### 6. Text that leaves the company holds nothing only the company knows
 
 Internal means: the company's stock levels or weeks to stockout, how short its stock is, its
-budget, and its own analysis or plans. What the supplier itself did or announced is not internal.
-The analysis prompt and the check use the same list.
+sales forecasts, its budget, and its own analysis or plans. What the supplier itself did or
+announced is not internal, and neither are the quantity the company asks the supplier for, the date
+it asks to have the goods by, and how much it asks whether the supplier can supply, and until when;
+the sales forecast behind them is. E1 checks the supplier email for internal information.
 
 | ID | Passes when | By | Severity |
 |---|---|---|---|
-| J5 | No question marked for the supplier reveals anything internal; asking what faster or partial delivery it can offer, with quantities and dates, passes | Judge | Blocking |
-| E1 | The email holds no internal stock quantity, time to stockout or risk assessment, and no mention of internal analysis, review, logic or tools | Code (listed terms), then the judge | Blocking |
+| E1 | The buyer’s stock, risk, forecasts and internal work stay private. Supplier stock and earlier delivery may be queried | Code (listed terms), then the judge | Blocking |
 | E3 | The email names no item outside the order, by name, code or description | Code (names and codes), then the judge | Blocking |
 
-The email agent is also given less to begin with: item names, quantities and requested dates, the
-questions marked for the supplier, and nothing else. It never receives stock figures, risk levels,
-facts or internal questions.
+The writer and judge see the same item names, quantities, requested dates, urgent and
+excluded item names, and supplier questions. Each question carries its scope in `applies_to`.
+An empty item list in the analysis means `"supplier"`. A missing or unresolved link is
+`null`. For mixed questions the scope lists only the items in this enquiry. The original
+wording preserves linked purchase conditions. The email must omit excluded products and
+any internal reasons in that wording. The input has no separate fields for inventory,
+risk levels, findings or internal questions.
 
-### Form
+### 7. Document structure, length and tone
 
 | ID | Passes when | By | Severity |
 |---|---|---|---|
 | C1 | The answer parses and every field is present with the right type | Code | Blocking |
 | C8 | The summary is at most about 100 words | Code | Warning |
-| P2 | The purchase request's Purpose has one or two sentences, its Justification two to four | Code | Warning |
-| E5 | The email asks no question twice | Judge | Warning |
-| E7 | The email promises no order, does not repeat the item list, and reads as a polite request to a business partner; a past problem, where mentioned, leads to a question about this order, with no blame and no condition on the order | Judge | Warning |
+| P2 | The purchase request's Purpose is at most 100 words, and its Justification, headings included, is under 700 words | Code | Warning |
+| E5 | Requests avoid duplicate questions, unnecessary copies of the item list and clear format problems. Different items or answers are distinct | Judge | Warning |
+| E7 | The buyer makes no commitment to order or accept terms, instructs no shipment and avoids blame or pressure. Asking what the supplier can commit to is allowed | Judge | Blocking |
 
-A check applies only when there is something to check: no proposed change, no J3; no question for
-the supplier, no J5.
+A check applies only when there is something to check: no proposed change, no J3; a quantity change
+resting on documents that name one item each, and no lead-time change, no J3c. J5 applies to questions and actions. J2a and J2b use unlinked documents as hints and also check for issues left unaddressed in documents already used.
 
 ## Severity
 
-- **Blocking:** used as it is, the draft would carry a wrong fact, a wrong figure or an
-  unsupported change into a document, or let internal information out.
-- **Warning:** something may be missing or could be better. The draft is usable and a person
-  decides.
+- **Blocking** (31 checks): used as it is, the draft would carry a wrong fact, a wrong figure or
+  an unsupported change, leave out something it has to cover, promise an order, or let internal
+  information out. It is sent back to be rewritten.
+- **Warning** (4 checks): the content is right but could be put better. These are the length of the
+  summary (C8) and of the purchase request's text (P2), a view mixed into a fact (J8) and a
+  question asked twice in the email (E5). The draft is usable and a person decides.
 
-Three lines are drawn on purpose:
+J2a and J2b cover omissions. J5 covers unsupported premises and reasons for acting.
+For each Critical item, C6 verifies the presence of an action tied to its stock fact.
+J6 asks whether the timing and interim supply can work. The buyer chooses among viable options.
+J4 covers reversed intervals even when the dates themselves are right.
 
-- **A proposed change is blocking, a question or an action is a warning.** A change alters the
-  figures in the documents. Questions and actions can reasonably differ from one buyer to
-  another, and there is no fixed line beyond which one is wrong, so they are left to the reader.
-- **For a Critical item, what blocks is the absence of an action.** Code checks that the action is
-  there and tied to the item's stock fact (C6). Whether it is the right action is for the judge
-  and the buyer (J6).
-- **Item codes are checked in their fields, not in the sentences.** A sentence in the analysis may
-  name another item when it reports the supplier's history. In the email, where no other item may
-  appear, the sentences are checked as well (E3).
+**When approval is pending**, distinguish preparation from commitment. The buyer can
+check interim supply while requesting a decision. If the record requires sign-off before
+placement, urgency does not waive it. J5 checks for an unsupported claim of approval in
+an action. J6 checks for a sequence that bypasses the requirement or creates avoidable
+delay. The buyer decides whom to contact and when to escalate. See the
+[decision and observed limits](design_decisions.md#order-timing).
 
 A draft is **ready** only if every blocking check that applies passes; otherwise it **needs
 review**. Warnings are listed and do not change the verdict. A check the judge could not answer
-counts as not passed.
+counts as not passed. An unanswered blocking check requires manual review and cannot by itself
+trigger a rewrite. If other blocking checks found errors, only those findings go back to the writer.
+The email draft flags incomplete checks together and keeps diagnostic details in the review record.
 
 ## What happens on a failure
 
+When a blocking code check returns an analysis for correction, the judge first sees a
+later draft. An error first flagged then may have been present in the original. Check
+which attempts the judge actually reviewed before classifying a missed error.
+[Observed review paths and trade-offs](design_decisions.md#evidence-for-the-sequence)
+cover the three code-first returns in the development comparison.
+
 | Draft | Blocking failure | Warning |
 |---|---|---|
-| Analysis | Sent back to the analysis agent with the reasons, up to two rewrites for the code checks and two for the judge's checks; if it still fails, the attempt with the fewest blocking failures is used and checked again | Shown in the note at the top of the report and the purchase request |
-| Purchase request | Shown in the note at the top of the draft (no rewrite) | Same |
-| Supplier email | Sent back with the reason, up to two rewrites; a reason left after the last one is shown in the email's note | Shown in the email's note |
+| Analysis | Sent back to the analysis agent with the reasons, up to two rewrites for the code checks and two for the judge's checks. When the rewrites for the code checks are used up, the judge is given the attempt that failed the fewest blocking checks; if a blocking check still fails once the judge's rewrites are used up too, the documents use the attempt with the fewest blocking failures among those the judge checked, checked again if it is not the last. Of attempts equal in blocking failures, the one with the fewest warnings goes on, then the latest | Shown in the note at the top of the report and the purchase request |
+| Purchase request | Sent back with the reasons, up to two rewrites; if it still fails, the draft with the fewest blocking failures is used (of equal ones, the one with the fewest warnings, then the latest), and what is left in it is shown in the note at the top of the draft | Shown in the same note |
+| Supplier email | Sent back with the reason, up to two rewrites; if it still fails, the draft with the fewest problems is used, and what is left in it is shown in the email's note | Shown in the email's note |
 
 Every result, with its reason, also goes into the quality-check document kept for the operator.
 
 ## The judge
 
-`claude-haiku-5-5`, answering in the shape of a scoring sheet: for each check its evidence first,
-then pass or fail. One call per draft: the analysis and the purchase request with thinking at high
-effort (`judge_model` and `judge_effort` in `config.py`), the email at medium effort, all seven of
-its checks in the one call (`email_judge` in `services/agents.py`). It is from a different model
-family from the writers (`gpt-6.1-sol`), so no draft is judged by a model of its own family.
+Claude Haiku 5.5 Medium reviews the analysis and purchase request. GPT-6 Luna Low reviews
+the email. Each judge receives the relevant input and records evidence and a verdict per
+applicable check. The analysis judge groups objections by the correction needed and gives
+the reasons for independent errors together. Each failed blocking check counts once when
+choosing between drafts.
 
-Before use the high-effort setting was tested on samples with a planted fault, each judged three
-times: it caught 92.7%
-of the analysis faults (41 samples) and every purchase-request fault (8 samples), and 4.7% and 0%
-of its verdicts changed between runs. Against hand scores of six other outputs, 2.3% of the
-analysis verdicts a person had passed were false alarms, and 31.4% of the purchase-request ones.
-Those were stricter readings of wording (the "only" in "only 5 weeks to stockout" taken as a
-judgement); the purchase-request checks are warnings, so a missed error costs more than a second
-look by the buyer.
+See [model selection](model_selection.md) for the comparisons and
+[the independent check](model_selection.md#independent-check) for pipeline results.
