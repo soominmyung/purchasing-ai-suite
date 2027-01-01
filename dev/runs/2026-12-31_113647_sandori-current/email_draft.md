@@ -5,10 +5,14 @@ Dear Sandori Foods Team,
 
 We are planning a possible order of the following items and would be grateful for your input before we issue a formal purchase order.
 
-- Sandori Pork Dumpling 1kg — purchase quantity: 1,300; requested delivery date: 2025-06-14
-- Sandori Gochujang 1kg — purchase quantity: 2,600; requested delivery date: 2025-08-23
-- Sandori Seasoned Seaweed 40g — purchase quantity: ==3,243==; requested delivery date: 2025-09-20
-- Sandori Sesame Oil 320ml — purchase quantity: 2,600; requested delivery date: 2025-10-18
+- **Sandori Pork Dumpling 1kg**  
+  Purchase quantity: 1,300; requested delivery date: 2025-06-14
+- **Sandori Gochujang 1kg**  
+  Purchase quantity: 2,600; requested delivery date: 2025-08-23
+- **Sandori Seasoned Seaweed 40g**  
+  Purchase quantity: ==3,243==; requested delivery date: 2025-09-20
+- **Sandori Sesame Oil 320ml**  
+  Purchase quantity: 2,600; requested delivery date: 2025-10-18
 
 Could you please confirm current availability, lead time and commercial terms for the items listed above, including any conditions that apply? Please indicate what you can commit to, including any alternative terms you can offer.
 

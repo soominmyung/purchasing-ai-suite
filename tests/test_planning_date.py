@@ -55,7 +55,7 @@ def test_later_lead_recomputes_every_stage_with_same_clock():
     assert email['ask_earliest_dispatch']==['Fruit Jam']
     assert email['items'][0]['requested_delivery_date']=='2027-03-29'
     report=doc.render_analysis_report('Company',SNAP,[it],changed,[],None,[],'test')
-    assert f'Report date: {DAY}' in report and '2.1-week gap' in report
+    assert f'**Report date:**[[/blue]] {DAY}' in report and '2.1-week gap' in report
     assert '2026-10-26' in report  # original missed deadline
 
 

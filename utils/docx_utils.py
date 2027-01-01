@@ -91,21 +91,25 @@ def _parse_table_row(line: str) -> list[str]:
 
 
 # Inline marks, in paragraphs, headings and table cells: **bold**, *italic*, ==highlight==
-# (yellow) and [[red]]...[[/red]]. Each mark toggles; they can be combined.
-_INLINE = re.compile(r"(\*\*|\*|==|\[\[red\]\]|\[\[/red\]\])")
+# (yellow), [[red]]...[[/red]] and [[blue]]...[[/blue]]. Each mark toggles; they can be combined. An asterisk with a
+# space on both sides, or between two figures or brackets, multiplies ("2600 * (1 + 0.25 * 180/182)")
+# and is written as it stands.
+_TIMES = r"(?:(?<=\s)\*(?=\s)|(?<=[\d)])\*(?=[\d(]))"
+_INLINE = re.compile(rf"(\*\*|(?!{_TIMES})\*|==|\[\[/?(?:red|blue)\]\])")
 RED = RGBColor(0xC0, 0x00, 0x00)
+BLUE = RGBColor(0x36, 0x5F, 0x91)  # the blue of the section headings
 
 
 def _add_runs(paragraph, text: str, bold: bool = False, size: float | None = None) -> None:
     """Write text into a paragraph as runs, applying the inline marks. A newline in the text
     becomes a line break inside the paragraph; size is the font size in points."""
-    state = {"**": bold, "*": False, "==": False, "red": False}
+    state = {"**": bold, "*": False, "==": False, "red": False, "blue": False}
     for part in _INLINE.split(text):
         if part in ("**", "*", "=="):
             state[part] = not state[part]
             continue
-        if part in ("[[red]]", "[[/red]]"):
-            state["red"] = part == "[[red]]"
+        if part in ("[[red]]", "[[/red]]", "[[blue]]", "[[/blue]]"):
+            state[part.strip("[]/")] = "/" not in part
             continue
         for number, piece in enumerate(part.split("\n")):
             if not piece and not number:
@@ -121,14 +125,14 @@ def _add_runs(paragraph, text: str, bold: bool = False, size: float | None = Non
                 run.font.size = Pt(size)
             if state["=="]:
                 run.font.highlight_color = WD_COLOR_INDEX.YELLOW
-            if state["red"]:
-                run.font.color.rgb = RED
+            if state["red"] or state["blue"]:
+                run.font.color.rgb = RED if state["red"] else BLUE
 
 
 def markdown_for_web(text: str) -> str:
-    """Markdown for the web page: red, highlight and line breaks in table cells are docx-only, so
-    red is dropped, the highlighted values shown in bold and a cell's lines put on one."""
-    text = re.sub(r"\[\[/?red\]\]", "", text or "").replace("<br>", " ")
+    """Markdown for the web page: colour, highlight and line breaks in table cells are docx-only,
+    so colour is dropped, the highlighted values shown in bold and a cell's lines put on one."""
+    text = re.sub(r"\[\[/?(?:red|blue)\]\]", "", text or "").replace("<br>", " ")
     return re.sub(r"==(.+?)==", r"**\1**", text)
 
 
@@ -149,7 +153,7 @@ def markdown_to_text_bytes(content: str) -> bytes:
         if _is_table_row(line) and _is_separator_row(line):
             continue
         line = re.sub(r"^#{1,3} ", "", line.rstrip()).replace("**", "")
-        lines.append(re.sub(r"(\*|`)(.+?)\1", r"\2", line))
+        lines.append(re.sub(rf"(?!{_TIMES})(\*|`)(.+?)(?!{_TIMES})\1", r"\2", line))
     return "\r\n".join([NOT_WORD_NOTE, "", *lines]).encode("utf-8-sig")
 
 
@@ -342,7 +346,12 @@ def _content_to_docx_paragraphs(doc: Document, content: str) -> None:
             i += 1
             continue
         if stripped.startswith("- "):
-            _add_runs(doc.add_paragraph(style="List Bullet"), stripped[2:])
+            entry = [stripped[2:]]
+            # a line that ends in two spaces goes on, indented, on the next line of the same bullet
+            while lines[i].endswith("  ") and i + 1 < len(lines) and lines[i + 1].startswith("  ") and lines[i + 1].strip():
+                i += 1
+                entry.append(lines[i].strip())
+            _add_runs(doc.add_paragraph(style="List Bullet"), "\n".join(entry))
             i += 1
             continue
         if _is_table_row(stripped):

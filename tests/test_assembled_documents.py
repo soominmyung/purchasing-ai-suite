@@ -15,8 +15,8 @@ LOW_ITEM = "Sandori Dried Kelp 500g"    # still Low after the change, so it is n
 
 
 def plain(text: str) -> str:
-    """The text without its marks for bold, highlight and red."""
-    return re.sub(r"\*\*|==|\[\[/?red\]\]", "", text).strip()
+    """The text without its marks for bold, highlight and colour."""
+    return re.sub(r"\*\*|==|\[\[/?(?:red|blue)\]\]", "", text).strip()
 
 
 def table(markdown: str, first_cells: str) -> list[list[str]]:
@@ -90,7 +90,7 @@ def test_an_items_details_are_its_own(report):
 def test_the_findings_a_question_or_an_action_cites_are_those_it_was_written_on(report, analysis):
     """The model numbers its findings its own way; the report numbers them again, as F1, F2, …"""
     analysis_text = {f["id"]: f["text"] for f in analysis["findings"]}
-    shown = dict(re.findall(r"^(F\d+)\. (.*)$", report, re.M))
+    shown = dict(re.findall(r"^(F\d+)\. (.*)$", plain(report), re.M))
     for heading, field, entries in (("Critical Questions", "question", analysis["critical_questions"]),
                                     ("Recommended Actions", "action", analysis["recommended_actions"])):
         lines = section(report, heading).splitlines()
@@ -118,9 +118,28 @@ def test_findings_numbered_out_of_order_keep_their_citations(group, case, analys
 
 
 def test_a_question_stands_under_whom_it_is_for(report, analysis):
-    supplier, internal = section(report, "Critical Questions").split("Check internally:")
+    supplier, internal = section(report, "Critical Questions").split("### Check internally")
+    assert supplier.strip().startswith("### Ask Sandori Foods")
     for question in analysis["critical_questions"]:
         assert question["question"] in (supplier if question["ask"] == "supplier" else internal)
+
+
+def test_what_each_line_is_about_stands_out_at_its_start(report, request_draft, email):
+    label = lambda text: f"[[blue]]**{text}**[[/blue]]"  # noqa: E731
+    assert f"{label('Snapshot date:')} 2025-04-05" in report and f"{label('Report date:')} 2025-04-06" in report
+    assert "**Sandori Pork Dumpling 1kg** and **Sandori Gochujang 1kg**" in section(report, "Summary")
+    for line in section(report, "Findings").splitlines():
+        assert not line or line.startswith("### ") or re.match(r"\[\[blue\]\]\*\*F\d+\. [^*]+\*\*\[\[/blue\]\] — ", line)
+    assert label("1.") in section(report, "Critical Questions") and label("1.") in section(report, "Recommended Actions")
+    assert f"{label('3. Sandori Seasoned Seaweed 40g quantity')} ==2,600 → 3,243==" in section(report, "Proposals")
+    for name in ("Request date:", "Requested by:", "Analysis reference:"):
+        assert f"{label(name)} " in request_draft
+    assert "[[blue]]" not in email
+
+
+def test_a_name_that_begins_with_another_is_bold_as_a_whole():
+    items = [{"item_name": "Green Tea"}, {"item_name": "Green Tea 40g"}]
+    assert documents._bold_names("Order Green Tea 40g, then Green Tea.", items) == "Order **Green Tea 40g**, then **Green Tea**."
 
 
 def test_the_reports_documents_are_numbered_as_the_model_was_given_them(report, case):
@@ -160,17 +179,17 @@ def test_each_document_number_leads_to_the_document_the_agent_cited(group, case,
 # ----------------------------------------------------------------------------- the supplier email
 
 def test_the_emails_item_lines_give_the_quantity_after_the_change_and_the_delivery_date(email):
-    assert [plain(line) for line in email.splitlines() if line.startswith("- ")] == [
-        "- Sandori Pork Dumpling 1kg — purchase quantity: 1,300; requested delivery date: 2025-06-14",
-        "- Sandori Gochujang 1kg — purchase quantity: 2,600; requested delivery date: 2025-08-23",
-        "- Sandori Seasoned Seaweed 40g — purchase quantity: 3,243; requested delivery date: 2025-09-20",
-        "- Sandori Sesame Oil 320ml — purchase quantity: 2,600; requested delivery date: 2025-10-18",
+    assert re.findall(r"^- (.+?) *\n  (.+)$", plain(email), re.M) == [
+        ("Sandori Pork Dumpling 1kg", "Purchase quantity: 1,300; requested delivery date: 2025-06-14"),
+        ("Sandori Gochujang 1kg", "Purchase quantity: 2,600; requested delivery date: 2025-08-23"),
+        ("Sandori Seasoned Seaweed 40g", "Purchase quantity: 3,243; requested delivery date: 2025-09-20"),
+        ("Sandori Sesame Oil 320ml", "Purchase quantity: 2,600; requested delivery date: 2025-10-18"),
     ]
 
 
 def test_the_emails_parts_stand_in_order_around_the_agents_requests(email, record):
     requests = documents.email_parts(record["outputs"]["email_text"])[0]["requests"]
-    parts = ["Dear Sandori Foods Team,", documents.EMAIL_PURPOSE, "- Sandori Pork Dumpling 1kg", requests,
+    parts = ["Dear Sandori Foods Team,", documents.EMAIL_PURPOSE, "- **Sandori Pork Dumpling 1kg**", requests,
              documents.EMAIL_CLOSING, "Best regards,"]
     places = [email.index(part) for part in parts]
     assert places == sorted(places)

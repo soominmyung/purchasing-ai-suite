@@ -11,8 +11,8 @@ The documents the pipeline produces, assembled in code from the analysis agent's
 Also the inputs of the approval and email agents, chosen here so that each receives only
 what its part of the document needs.
 
-Inline marks (**bold**, *italic*, ==highlight==, [[red]]…[[/red]]) and line breaks in table
-cells (<br>) are rendered by utils/docx_utils.py.
+Inline marks (**bold**, *italic*, ==highlight==, [[red]]…[[/red]], [[blue]]…[[/blue]]) and line
+breaks in table cells (<br>) are rendered by utils/docx_utils.py.
 """
 import json
 import math
@@ -54,6 +54,21 @@ def _changed(original: Any, proposed: Any) -> str:
 
 def _red(text: str) -> str:
     return f"[[red]]*{text}*[[/red]]"
+
+
+def _label(text: str) -> str:
+    """What a line is about, at its start, in bold blue: a date's name, a finding's number and
+    subject, a question's or an action's number, what a proposal changes."""
+    return f"[[blue]]**{text}**[[/blue]]"
+
+
+def _bold_names(text: str, items: list[dict]) -> str:
+    """The items' names in bold where the text gives them in full (the longest first, as one name
+    can begin with another)."""
+    names = sorted({str(it.get("item_name")) for it in items if it.get("item_name")}, key=len, reverse=True)
+    if not names:
+        return text
+    return re.sub(r"(?<!\w)(" + "|".join(map(re.escape, names)) + r")(?!\w)", r"**\1**", text)
 
 
 def _cell(text: Any) -> str:
@@ -247,6 +262,14 @@ def number_findings(analysis: dict, items: list[dict], supplier: str) -> list[di
     return entries
 
 
+def _finding_line(entry: dict) -> str:
+    """"F3. Item — fact [3]", its number and subject as a label."""
+    subject, dash, fact = entry["line"].partition(" — ")
+    if not dash:
+        return f"{_label(entry['label'] + '.')} {entry['line']}"
+    return f"{_label(entry['label'] + '. ' + subject)} — {fact}"
+
+
 def _findings_lines(numbered: list[dict], analysis: dict) -> list[str]:
     """The report's Findings: the facts from the documents, then those from the stock figures (after
     the proposed changes, when there are any), each under its own heading; an empty group is left out."""
@@ -257,7 +280,7 @@ def _findings_lines(numbered: list[dict], analysis: dict) -> list[str]:
     out = []
     for title, entries in groups:
         if entries:
-            out += [f"### {title}", ""] + [f"{e['label']}. {e['line']}" for e in entries] + [""]
+            out += [f"### {title}", ""] + [_finding_line(e) for e in entries] + [""]
     return out or ["No findings.", ""]
 
 
@@ -288,25 +311,33 @@ def _cites(entry: dict, labels: dict[Any, str]) -> str:
 
 # ----------------------------------------------------------------------------- report sections
 
-def _questions_lines(analysis: dict, supplier: str, labels: dict, keep=None, cite: bool = True) -> list[str]:
+def _questions_lines(analysis: dict, supplier: str, labels: dict, keep=None, cite: bool = True,
+                     headings: bool = True) -> list[str]:
+    """The supplier's questions, then the company's own, each group under a heading of its own, as
+    the findings are. headings=False, for the note on top of the purchase request: a bold line,
+    with an empty line between the groups."""
     qs = [q for q in _list(analysis.get("critical_questions"))
           if isinstance(q, dict) and str(q.get("question") or "").strip() and (keep is None or keep(q))]
     lines, n = [], 0
-    for ask, title in (("supplier", f"Ask {supplier}:"), ("internal", "Check internally:")):
+    for ask, title in (("supplier", f"Ask {supplier}"), ("internal", "Check internally")):
         group = [q for q in qs if (q.get("ask") == "supplier") == (ask == "supplier")]
         if not group:
             continue
-        lines.append(title)
+        if lines:
+            lines.append("")
+        lines += [f"### {title}", ""] if headings else [f"**{title}**"]
         for q in group:
             n += 1
-            lines.append(f"{n}. {_highlight_changes(q['question'].strip(), analysis)}" + (_cites(q, labels) if cite else ""))
+            number = _label(f"{n}.") if headings else f"{n}."
+            lines.append(f"{number} {_highlight_changes(q['question'].strip(), analysis)}" + (_cites(q, labels) if cite else ""))
     return lines
 
 
-def _actions_lines(analysis: dict, labels: dict, keep=None, cite: bool = True) -> list[str]:
+def _actions_lines(analysis: dict, labels: dict, keep=None, cite: bool = True, label: bool = True) -> list[str]:
+    """label=False: plain numbers, for the red note on top of the purchase request."""
     acts = [a for a in _list(analysis.get("recommended_actions"))
             if isinstance(a, dict) and str(a.get("action") or "").strip() and (keep is None or keep(a))]
-    return [f"{n}. {_highlight_changes(a['action'].strip(), analysis)}" + (_cites(a, labels) if cite else "")
+    return [f"{_label(f'{n}.') if label else f'{n}.'} {_highlight_changes(a['action'].strip(), analysis)}" + (_cites(a, labels) if cite else "")
             for n, a in enumerate(acts, 1)]
 
 
@@ -314,12 +345,12 @@ def _proposal_lines(items: list[dict], analysis: dict, labels: dict, supplier: s
     """Lead times (the supplier's expected one, then each item's final one) and quantity changes."""
     lines, names = [], {str(it.get("item_code")): it.get("item_name") for it in items}
 
-    def add(text: str) -> None:
-        lines.append(f"{len(lines) + 1}. {text}")
+    def add(subject: str, text: str) -> None:
+        lines.append(f"{_label(f'{len(lines) + 1}. {subject}')}{text}")
 
     sl = analysis.get("supplier_lead_time")
     if isinstance(sl, dict) and _weeks(sl.get("lead_time_weeks")):
-        add(f"Lead time, {supplier} overall (expected): =={_num(TOTAL_LEAD_WEEKS)} → {_num(sl['lead_time_weeks'])} weeks==: "
+        add(f"Lead time, {supplier} overall (expected)", f": =={_num(TOTAL_LEAD_WEEKS)} → {_num(sl['lead_time_weeks'])} weeks==: "
             f"{_highlight_changes(str(sl.get('reason') or '').strip(), analysis)}{_cites(sl, labels)}")
     for e in _list(analysis.get("lead_time_changes")):
         if not isinstance(e, dict) or not _weeks(e.get("lead_time_weeks")):
@@ -328,7 +359,7 @@ def _proposal_lines(items: list[dict], analysis: dict, labels: dict, supplier: s
         weeks = e["lead_time_weeks"]
         shown = (f"{_num(weeks)} weeks (unchanged)" if weeks == TOTAL_LEAD_WEEKS
                  else f"=={_num(TOTAL_LEAD_WEEKS)} → {_num(weeks)} weeks==")
-        add(f"Lead time, {who}: {shown}: {_highlight_changes(str(e.get('reason') or '').strip(), analysis)}{_cites(e, labels)}")
+        add(f"Lead time, {who}", f": {shown}: {_highlight_changes(str(e.get('reason') or '').strip(), analysis)}{_cites(e, labels)}")
     for it in ordered_items(items):
         ch = changes_by_item(analysis).get(str(it.get("item_code")), {})
         if ch.get("qty"):
@@ -340,7 +371,7 @@ def _proposal_lines(items: list[dict], analysis: dict, labels: dict, supplier: s
                 # Asterisks would be read as emphasis by the report renderer.
                 display = expression.strip().replace("*", "×").replace("/", "÷")
                 times = f" (before rounding up: {display})"
-            add(f"{it.get('item_name')} quantity {_changed(c.get('original_quantity'), c.get('proposed_quantity'))}"
+            add(f"{it.get('item_name')} quantity", f" {_changed(c.get('original_quantity'), c.get('proposed_quantity'))}"
                 f"{times}: {_highlight_changes(str(c.get('reason') or '').strip(), analysis)}{_cites(c, labels)}")
     return lines
 
@@ -507,10 +538,10 @@ def _requested_day(it: dict) -> str:
 def _date_header(snapshot_date: str, items: list[dict]) -> list[str]:
     today = date.fromisoformat(_plan_day(items))
     age = (today - date.fromisoformat(snapshot_date)).days if snapshot_date else 0
-    line = f"Snapshot date: {snapshot_date}"
+    line = f"{_label('Snapshot date:')} {snapshot_date}"
     if age > 0:
         line += f" ({age} day{'s' if age != 1 else ''} before this report)"
-    return [line, "", f"Report date: {today.isoformat()}"]
+    return [line, "", f"{_label('Report date:')} {today.isoformat()}"]
 
 
 # ----------------------------------------------------------------------------- analysis report
@@ -529,7 +560,7 @@ def render_analysis_report(supplier: str, snapshot_date: str, items: list[dict],
     if data_issue_lines:
         out += [DATA_ISSUES_HEADING, *[f"- {ln}" for ln in data_issue_lines], ""]
     out += ["## Summary", ""] + ([NOTHING_TO_REQUEST, ""] if not requested_items(items) else []) + [
-        _highlight_changes(str(analysis.get("summary") or "(no summary was returned)").strip(), analysis), ""]
+        _bold_names(_highlight_changes(str(analysis.get("summary") or "(no summary was returned)").strip(), analysis), items), ""]
 
     out += ["## Items", "", "| Item | Risk | Weeks to stockout | Lead time | Order by | Quantity |",
             "| --- | --- | --- | --- | --- | --- |"]
@@ -788,14 +819,14 @@ def render_purchase_request(supplier: str, snapshot_date: str, items: list[dict]
     codes = {str(it.get("item_code")) for it in req}
     keep = lambda e: _concerns(_codes(e), codes)
     out = [_red(PR_NOTE), "", CHECK_NOTES]
-    questions = _questions_lines(analysis, supplier, labels, keep=keep, cite=False)
-    actions = _actions_lines(analysis, labels, keep=keep, cite=False)
+    questions = _questions_lines(analysis, supplier, labels, keep=keep, cite=False, headings=False)
+    actions = _actions_lines(analysis, labels, keep=keep, cite=False, label=False)
     if questions:
-        out += [_red("**Critical Questions**")] + [_red(q) for q in questions] + [""]
+        out += [_red("**Critical Questions**")] + [_red(q) if q else "" for q in questions] + [""]
     if actions:
         out += [_red("**Recommended Actions**")] + [_red(a) for a in actions] + [""]
-    out += [f"# Purchase Request — {supplier}", "", f"Request date: {_plan_day(items)}", "",
-            "Requested by: *[Your name here]*", "", f"Analysis reference: run {run_id}", ""]
+    out += [f"# Purchase Request — {supplier}", "", f"{_label('Request date:')} {_plan_day(items)}", "",
+            f"{_label('Requested by:')} *[Your name here]*", "", f"{_label('Analysis reference:')} run {run_id}", ""]
     if not req:
         out += ["No item is due for a purchase request: every item is Low risk, with order dates months away."]
         return "\n".join(out) + "\n", []
@@ -916,6 +947,8 @@ def items_named(text: str, refs: list[dict]) -> list[str]:
 
 
 def email_item_lines(items: list[dict], analysis: dict) -> list[str]:
+    """A bullet to an item: its name, and on the line below it the quantity and the delivery date,
+    so that every entry has the same shape however long the name is."""
     changes = changes_by_item(analysis)
     items = with_lead_times(items, analysis, None)  # which items are requested; dates do not change
     lines = []
@@ -924,7 +957,7 @@ def email_item_lines(items: list[dict], analysis: dict) -> list[str]:
         qty = _num(_proposed_quantity(it, ch))
         if ch.get("qty"):
             qty = f"=={qty}=="
-        lines.append(f"- {it.get('item_name')} — purchase quantity: {qty}; "
+        lines.append(f"- **{it.get('item_name')}**  \n  Purchase quantity: {qty}; "
                      f"requested delivery date: {_requested_day(it)}")
     return lines
 

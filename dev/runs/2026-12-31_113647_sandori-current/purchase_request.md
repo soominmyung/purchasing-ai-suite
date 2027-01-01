@@ -1,9 +1,10 @@
 [[red]]*Draft — to be revised once the questions and actions below are resolved, with current quantities, dates and figures. Delete this note before submitting.*[[/red]]
 
 [[red]]***Critical Questions***[[/red]]
-[[red]]*Ask Sandori Foods:*[[/red]]
+[[red]]***Ask Sandori Foods***[[/red]]
 [[red]]*1. What quantities can Sandori Foods commit to deliver early, with an initial delivery by 14 June 2025 for Sandori Pork Dumpling 1kg and by 23 August 2025 for Sandori Gochujang 1kg? What are the dates for any further interim deliveries before planned regular arrival on 7 September 2025?*[[/red]]
-[[red]]*Check internally:*[[/red]]
+
+[[red]]***Check internally***[[/red]]
 [[red]]*2. Can the UK sales team confirm that the 25% uplift for Sandori Seasoned Seaweed 40g starts on 22 September 2025, continues throughout the rest of the 26-week coverage period and is not already included in the sales baseline used to calculate the suggested quantity?*[[/red]]
 
 [[red]]***Recommended Actions***[[/red]]
@@ -16,11 +17,11 @@
 
 # Purchase Request — Sandori Foods
 
-Request date: 2025-04-06
+[[blue]]**Request date:**[[/blue]] 2025-04-06
 
-Requested by: *[Your name here]*
+[[blue]]**Requested by:**[[/blue]] *[Your name here]*
 
-Analysis reference: run 2026-12-31_113647_sandori-current
+[[blue]]**Analysis reference:**[[/blue]] run 2026-12-31_113647_sandori-current
 
 ## Items Requested
 

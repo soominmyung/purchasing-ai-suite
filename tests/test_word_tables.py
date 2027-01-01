@@ -203,3 +203,27 @@ def test_in_the_documents_table_a_long_file_name_takes_no_room_from_the_date_or_
     assert about == pytest.approx(docx_utils.DOCS_ABOUT_WIDTH / Pt(1), abs=0.1)
     assert number + name + date + about == pytest.approx(TEXT_WIDTH_PT, abs=0.5)
     assert name - 2 * CELL_PADDING_PT < _text_width(DOCS[2][1])  # the longest name runs onto a second line
+
+
+@pytest.mark.parametrize("sum_", ["2600 * (1 + 0.25 * 180/182) gives 3243", "2600*(1+0.25*180/182) gives 3243"])
+def test_a_multiplication_sign_is_kept_and_sets_nothing_in_italics(sum_):
+    runs = Document(io.BytesIO(markdown_to_docx_bytes(f"{sum_}, *as proposed*"))).paragraphs[0].runs
+    assert "".join(r.text for r in runs) == f"{sum_}, as proposed"
+    assert [r.text for r in runs if r.italic] == ["as proposed"]
+    assert f"{sum_}, as proposed" in docx_utils.markdown_to_text_bytes(f"{sum_}, *as proposed*").decode("utf-8-sig")
+
+
+def test_a_blue_label_is_bold_and_blue_in_word_and_bold_on_the_web():
+    line = "[[blue]]**F1. Supplier**[[/blue]] — said so"
+    runs = [r for r in Document(io.BytesIO(markdown_to_docx_bytes(line))).paragraphs[0].runs if r.text]
+    assert [(r.text, bool(r.bold), r.font.color.rgb) for r in runs] == [
+        ("F1. Supplier", True, docx_utils.BLUE), (" — said so", False, None)]
+    assert docx_utils.markdown_for_web(line) == "**F1. Supplier** — said so"
+    assert "F1. Supplier — said so" in docx_utils.markdown_to_text_bytes(line).decode("utf-8-sig")
+
+
+def test_a_bullet_that_goes_on_below_stays_one_bullet():
+    bullets = "- **Seaweed 40g**  \n  Purchase quantity: 3,243\n- **Sesame Oil**  \n  Purchase quantity: 2,600\n"
+    paragraphs = Document(io.BytesIO(markdown_to_docx_bytes(bullets))).paragraphs
+    assert [(p.style.name, p.text) for p in paragraphs] == [
+        ("List Bullet", "Seaweed 40g\nPurchase quantity: 3,243"), ("List Bullet", "Sesame Oil\nPurchase quantity: 2,600")]
