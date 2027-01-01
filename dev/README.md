@@ -20,7 +20,7 @@ ItemCode,ItemName,SupplierName,AvailableStock,WksToOOS
 ```
 
 The stock snapshot is dated 5 April 2025. For a purchase on 6 April, code calculates risk using the remaining days and an 18-week lead time
-([`docs/stock_figures.md`](../docs/stock_figures.md)):
+([stock calculations](../services/item_grouping.py)):
 
 | Item | Weeks to stockout | Risk at 18 weeks |
 |---|---|---|

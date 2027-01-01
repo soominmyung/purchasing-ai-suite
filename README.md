@@ -5,7 +5,6 @@
 A supplier has stopped shipments because of a packaging fault. The buyer has 21 weeks of stock
 and no confirmed restart date. With a 20-week lead time, the buyer has a week to order.
 At 22 weeks, even an order placed today leaves a one-week gap.
-[Two analyses of the same case](docs/design_decisions.md#case-24) show why the assumption matters.
 
 The pipeline uses a stock CSV and supplier records to draft an analysis, a purchase request
 and a supplier email. Code calculates stock figures, verifies proposed quantities and updates
@@ -14,7 +13,7 @@ approve, order or send.**
 
 > **Portfolio overview (PDF)** · [English](docs/Purchasing_AI_Suite_en.pdf) · [한국어](docs/Purchasing_AI_Suite_ko.pdf)
 >
-> **Current evaluation** · [Model choices](#model-choice) · [Results and limits](docs/model_selection.md#independent-check) · [모델 선정 근거와 검증 결과](docs/model_selection_for_portfolio.md)
+> **Evaluation** · [Selected models](#model-choice) · [Comparison method and results](docs/model_selection.md) · [Independent check](#independent-check)
 >
 > **Worked example** · [Sandori Foods](dev/README.md) follows a synthetic supplier from a [stock CSV and three history documents](dev/cases/sandori_foods.json) to the three drafts and their [quality report](dev/runs/2026-12-31_113647_sandori-current/evaluation.md).
 
@@ -34,34 +33,30 @@ approve, order or send.**
 **What if the supplier reports a delay but gives no recovery date?** The buyer still needs
 an order plan. The analyst may keep the baseline with a follow-up or propose an allowance,
 explain its basis and identify what needs confirmation. A supplier's explicit instruction
-takes precedence for the orders it covers. When coverage is unclear, the [review criteria](docs/design_decisions.md#buyer-decision)
+takes precedence for the orders it covers. When coverage is unclear, the [review criteria](docs/eval_rubric.md#lead-time-decisions)
 ask whether the report helps the buyer see the risk, resolve the uncertainty and act in time.
 
-In [case 24](docs/design_decisions.md#case-24), two drafts used 20 and 22 weeks for the same
+In the opening example, two drafts used 20 and 22 weeks for the same
 packing disruption. Both passed review. Only the longer estimate left a week without stock.
 Code can verify the dates and arithmetic under each assumption. Actual receipts would be
 needed to measure forecast accuracy. The pipeline produces drafts and leaves approval to people.
 
-**Why check the figures and references first?** In seven development runs
-on 50 supplier scenarios, code returned 3 of 230 initial drafts for correction before the
-judge saw them. One of the three needed a further rewrite after review. We kept the
-simpler sequence and separate rewrite allowances. The [review record](docs/design_decisions.md#evidence-for-the-sequence)
-explains what a parallel review might change and when to reconsider it.
+**Why check the figures and references first?** Code can catch unknown items, invalid citations
+and inconsistent calculations before a judge interprets the proposal. A corrected draft may still
+contain a judgement error. Separate rewrite limits for the analysis give the writer a chance to
+address both kinds of feedback.
 
 **What if an order is overdue and approval is pending?** The draft should identify
 what can start now and which step requires approval. The buyer can seek a decision
 or escalate a shortage while checking interim supply. A `ready` draft grants no
-authority to commit funds. [Two purchasing cases](docs/design_decisions.md#order-timing)
-show how we assess the proposed sequence and where the buyer takes over.
+authority to commit funds.
 
-**Why keep purchase conditions in prose?** In [case 31](docs/design_decisions.md#purchase-conditions),
+**Why keep purchase conditions in prose?** In one example,
 demand supported 8,840 cases, but the supplier tied that quantity to a second purchase.
 Code can verify the arithmetic. The buyer also needs to see the terms, alternatives and
 pending approvals. The analysis keeps those together with their sources, and the purchase
 request judge checks whether the wording preserves them.
 
-[Nine design decisions and their limits](docs/design_decisions.md) ·
-[한국어](docs/design_decisions.md#한국어) ·
 [Lead-time review criteria](docs/eval_rubric.md#lead-time-decisions) ·
 [Reproduce both scenarios offline](tests/test_stock_figures.py)
 
@@ -82,8 +77,8 @@ ItemCode,ItemName,SupplierName,AvailableStock,WksToOOS
 610005,Sandori Dried Kelp 500g,Sandori Foods,4500,50
 ```
 
-**Out.** Three Word drafts for the buyer, 83.8 seconds later: the analysis report, the purchase
-request for the approvers and the email to the supplier. Each picture opens the whole document.
+**Out.** The [recorded run](dev/README.md) produced three Word drafts in 110.7 seconds.
+Select an image to open the full analysis, purchase request or supplier email.
 
 <p>
 <a href="dev/runs/2026-12-31_113647_sandori-current/analysis_report.pdf"><img src="dev/runs/2026-12-31_113647_sandori-current/preview_analysis_report.png" width="32%" alt="First page of the analysis report: summary and the item table with the changed lead times, risk levels and order dates highlighted"></a>
@@ -109,7 +104,7 @@ from 2,600 to 3,243 cases. [See the evidence, calculation and review results](de
    reached, or cut off by a dropped connection, is made again after a wait.
 2. **Figures in code.** The stock snapshot sets projected stockout and weekly sales. The run date
    sets the earliest order date. Code checks the time left against the 18-week lead time and
-   suggests 26 weeks of sales after arrival ([stock calculations](docs/stock_figures.md)).
+   suggests 26 weeks of sales after arrival ([stock calculations](services/item_grouping.py)).
 3. **History in code.** The documents of the 12 months before the snapshot for this supplier,
    matched on their headers (`Supplier:` required; optional `Item:`/`ItemCode:`), the latest five
    in each scope: about the supplier (supplier-wide or its other items), and for each item in the
@@ -186,7 +181,7 @@ like this supplier's. The design in full: [`docs/history_retrieval.md`](docs/his
 | Supplier email | E1–E3, E8 (buyer privacy, facts and figures, item scope, numeric tokens) | Code first, then one judge call | Rewrite up to twice, then keep the best available draft with a review note |
 | | E4–E7 (coverage, repetition and format, urgent supply, commercial commitments and pressure) | Same judge call | E5 is advisory. E4, E6 and E7 trigger revision. |
 
-Definitions: [`docs/eval_rubric.md`](docs/eval_rubric.md) · Model I/O examples and safeguards (Korean): [`docs/pipeline_io_and_checks.md`](docs/pipeline_io_and_checks.md).
+[Check definitions and severity](docs/eval_rubric.md) · [Inputs and outputs for each model call](docs/eval_rubric.md#model-inputs-and-outputs)
 
 ---
 
@@ -209,7 +204,7 @@ checking the draft, leaving reasoning blocks out of the email and judge input.
 We ran the fixed pipeline once for each of 20 new synthetic suppliers covering 90 items and
 50 history documents. Nine suppliers passed on their first drafts and 19 passed after automated
 revisions. All 62 requested items matched the reference schedule and quantity calculations.
-One email still carried a blocking warning about disclosing an internal stock constraint.
+One email failed the privacy check because it disclosed an internal stock constraint.
 The buyer must resolve it before sending.
 
 The mean across all 20 suppliers was 108 seconds and $0.086. The three-document figure above
@@ -217,115 +212,34 @@ covers the 18 suppliers who needed all three, including the flagged email. Histo
 directly. These figures exclude retrieval, sending and buyer review. Automated acceptance does
 not establish readiness for use without human edits. [Method and results](docs/model_selection.md#independent-check).
 
-### When the judge caught the error but the score missed it
+### How the models were selected
 
-In a [development case](docs/model_selection_for_portfolio.md#scoring-example), a draft applied summer
-demand to a January delivery. The judge explained exactly why the order was too large.
-Our scorer still recorded a miss because the judge flagged the size of the increase
-while the test expected a challenge to the decision to increase it.
+I compared judges on their ability to identify specific errors and avoid returning sound drafts.
+Each writer then received the same inputs as its competitors. The first round used a paired
+exact McNemar test (p < 0.10) to focus repeat testing on competitive candidates.
 
-We consolidated 14 analysis judge checks into 12 and reviewed the reasons for rejection against
-the planted error. A correct explanation under another check earns credit. A rejection for an
-unrelated reason still counts as a miss. [Analysis judge results](docs/model_selection.md#analysis-judge).
+Across three runs I compared consistency, the consequences of missed errors, processing time
+and cost. I resampled whole suppliers to estimate uncertainty. For the email, Sonnet and Sol had
+similar final pass rates. I chose Sonnet to pair the writer and judge across providers, accepting
+a higher cost per email.
 
-### What 50 cases can tell us
+[Evaluation design, results and trade-offs](docs/model_selection.md)
 
-The [power calculation](docs/model_selection.md#51-why-these-numbers-of-items)
-helps explain the limit. With 50 independent cases and independent errors between models,
-the revised 10% screen would detect a true 90% vs 80% pass-rate difference only about
-30% of the time. Those scores establish neither superiority nor equivalence.
+---
 
-After the analysis began requiring an explicit calculation for quantity changes, both
-writers produced fresh drafts for the same 50 suppliers. With Haiku 5.5 medium as judge,
-Sol passed on the first attempt in 35 cases and Helium in 21. Only Sol passed in 18
-pairs and only Helium in four (two-sided exact McNemar p = 0.0043). Sol advanced
-to repeat testing. The [December 30 comparison](docs/model_selection_for_portfolio.md#analysis-writer-round1)
-also shows how much the result depends on checks for ordering deadlines and prerequisites.
-These rates measure first-pass acceptance on development cases.
+## Self-hosting and fine-tuning
 
-We use the first round to screen candidates. For finalists, we weigh the consequences
-of mistakes, consistency across three runs and operating cost. Both the analysis and
-purchase-request judges have been tested repeatedly. We selected [GPT-6.2 Sol medium for analysis](docs/model_selection_for_portfolio.md#analysis-writer-repeats)
-after three runs on the same 50 suppliers. Compared with Luna medium, Sol needed 43 fewer
-rewrites across 150 analyses and averaged 16 seconds less per analysis. The estimated
-premium, including checks and rewrites, was $0.045 per supplier, or about $1–3 per month
-at one to three supplier analyses per workday over 22 days. The runtime now uses Sol medium for both analysis and purchase requests.
-For the judge comparisons, we estimated uncertainty by resampling whole suppliers,
-keeping related documents and repeat verdicts together. We kept the independent check separate from model selection.
+The analysis writer receives the stock figures and supplier records. I tested whether a
+self-hosted model could handle this step while keeping those inputs in-house.
 
-**Purchase request judge.** We [selected Claude Haiku 5.5 medium](docs/model_selection_for_portfolio.md#pr-judge-repeats)
-to evaluate purchase request writers. Across three runs, it caught 229 of 240 planted
-faults and requested 9 rewrites in 180 reviews of documents labelled sound. Its decision
-to pass or return a document changed on 12 of 140 documents, the fewest among four finalists.
-Luna low was faster and cheaper per review, but requested 40 rewrites on the same reference
-documents. Each revision can add a writer call and another review. We prioritised detection
-and consistency while limiting that burden.
-
-**Purchase request writer.** [Four writers at medium effort](docs/purchase_request_writer_2026-12-30.md)
-drafted requests for the same 48 suppliers. Sol passed 46 first reviews, Luna and Helium
-35 each and Sonnet 22. Only Sol advanced. It passed 42 and 44 first reviews on two
-fresh runs. Across the three runs, 39 suppliers needed no revision in any run.
-Each of the 12 returned drafts passed after one rewrite. Including review and revision,
-Sol averaged 26.0 seconds and an estimated $0.02055 per request.
-
-What did a returned draft actually need? In one case, a revision made clear that the
-contents of a held shipment still needed checking. In another, changing “the supplier”
-to “the export team” was enough to pass. The source identified the team as the
-supplier’s own. Both revisions took time, so we kept the original verdicts for the
-workload estimate and reviewed the effect on the purchasing decision separately.
-
-**Supplier email judge.** We [selected GPT-6 Luna at low reasoning effort](docs/model_selection_for_portfolio.md#email-judge-repeats)
-for the email writer evaluation. Code builds the order table and checks the draft for
-internal terms, excluded item names and numbers missing from the input. The judge
-receives the same enquiry scope as the writer and reviews the questions in one call.
-For example, it checks whether a request for early supply covers every urgent item.
-
-Across three passes over the same 120 blocking faults, Low caught 353 of 360 and
-Medium caught 352. Low missed one urgent supply request in 60 trials, Medium three.
-Low averaged 4.60 seconds per verdict versus 8.33 and cost 33% less per verdict.
-It also wrongly rejected 31 of 165 reviews of sound drafts versus 20 for Medium.
-
-**Supplier email drafts.** Reviewing accepted drafts exposed three cases where
-a writer treated a future deadline as past. We gave drafting and review a common
-inventory date and ran a [new first round](docs/model_selection_for_portfolio.md#email-writer-first).
-Sol passed 39 of 48 first checks, Helium 34 and Sonnet 31. Sol and Helium cleared
-the 10% screen. Two disputed returns could change that shortlist.
-
-Across [three runs per supplier](docs/model_selection_for_portfolio.md#email-writer-repeats),
-Sol passed 137 of 144 final checks and Helium 135. Sol needed 33 rewrites versus
-54 and cost about 76% less including checks. Helium had fewer warnings on the
-selected drafts (3 versus 12). The comparison supports Sol on operating cost.
-This comparison preceded the addition of Sonnet 5.6.
-
-Sol and Luna share a provider. [Rechecking the same 288 first drafts](docs/model_selection_for_portfolio.md#email-writer-cross)
-with Anthropic Haiku Medium narrowed Sol's first-pass lead from 13.2 to 2.1
-percentage points. The size of the lead depends on the judge. Before any
-checks or rewrites, generation alone cost about $0.41 for Sol and $1.66 for Helium.
-
-A [later first-round comparison](docs/model_selection_for_portfolio.md#email-writer-sonnet56)
-added Claude Sonnet 5.6 Medium as a writer from a different provider than Luna.
-It passed 42 of 48 first checks at an estimated $0.38 including checks. Sol
-and Sonnet 5.6 cleared the exploratory screen.
-
-[After three rounds including rewrites](docs/model_selection_for_portfolio.md#email-writer-sonnet56-repeats),
-Sonnet passed 138/144 final checks and Sol 137/144. Sol needed 33 rewrites
-versus 51 and cost about $0.0042 per email versus $0.0112. We selected
-**Claude Sonnet 5.6 Medium** for drafting and **GPT-6 Luna Low** for review.
-We accepted the extra cost and latency to limit exposure to
-[same-family preference and shared errors](docs/model_selection_for_portfolio.md#email-writer-decision).
-We did not measure a reduction in missed errors.
-
-## Self-hosting: measured, not adopted
-
-Gemma 4 12B was served with vLLM on one RTX 5090 and fine-tuned with QLoRA SFT
-([`docs/serving_gemma4_vllm.md`](docs/serving_gemma4_vllm.md),
-[`docs/sft_gemma4.md`](docs/sft_gemma4.md): the training data and what one example is):
-
-- **Serving is feasible:** in FP8 it takes 13.3 GiB (fits one L4), with 1.50–1.84× the throughput of
-  bf16 across 1 to 16 concurrent requests, and a quality difference within run-to-run variation.
-- **The model is not good enough:** on the 25 evaluation cases the untuned model passed every
-  blocking check in 14, against 24 for `gpt-6.1-sol`; every fine-tuned adapter did worse (3–10).
-  The reference writer in that experiment was `gpt-6.1-sol`.
+- **[FP8 serving with vLLM](docs/serving_gemma4_vllm.md).** On one RTX 5090, FP8 reduced
+  memory for weights and runtime by 44% and delivered 1.84× the BF16 throughput at 16
+  concurrent requests. On 25 cases, 13 reports passed all required checks with FP8 and
+  14 and 15 passed in two BF16 runs.
+- **[QLoRA fine-tuning](docs/sft_gemma4.md).** Gemma 4 12B asked about early deliveries more
+  often after training. Order deadlines and the handling of internal stock information remained
+  unreliable. All six runs scored below the untuned model on the required checks, so I retained
+  the API writer.
 
 ---
 
@@ -435,8 +349,6 @@ agent, the three judges included.
 
 ## Repository
 
-Every file, folder by folder: [`FILES.md`](FILES.md).
-
 | Path | Contents |
 |---|---|
 | `main.py`, `config.py`, `schemas.py` | FastAPI app, settings, request and response models |
@@ -447,7 +359,7 @@ Every file, folder by folder: [`FILES.md`](FILES.md).
 | `scripts/` | `run_dev_case` (one case through the whole pipeline, recorded) and `sync_history_folder` (keeps the history store in step with the shared folder) |
 | `tests/` | Tests of everything code does around the models: figures, code checks, history retrieval, the sync, the API |
 | `dev/` | A worked example: one case and its recorded run |
-| `docs/` | [Design decisions](docs/design_decisions.md), quality checks, stock figures, history retrieval, model input and output examples, serving and fine-tuning measurements, portfolio (English and Korean PDFs) |
+| `docs/` | Portfolios in English and Korean, retrieval, quality checks, model selection, serving and fine-tuning |
 
 ## Tech stack
 

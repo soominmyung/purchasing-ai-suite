@@ -4,8 +4,7 @@ Every draft the pipeline writes is checked before the buyer sees it: the analysi
 request and the supplier email. The 35 checks test the seven criteria below. The definitions are in
 `services/quality_checks.py`; the email's check in code is in `check_email` in `services/agents.py`.
 
-See [pipeline inputs, responses and prompt safeguards](pipeline_io_and_checks.md)
-for the data each model receives and the writing instructions behind each check.
+See [model inputs and outputs](#model-inputs-and-outputs) for the data each writer and judge receives.
 
 ## Why code can check an answer written by a model
 
@@ -59,9 +58,9 @@ document leaves unsaid. The form fixes what has to be exact and leaves the reaso
 
 ### When the requested quantity depends on a condition
 
-In [case 31](design_decisions.md#purchase-conditions), the arithmetic behind the
-larger quantity holds even if the supplier refuses to waive the linked purchase.
-Read the quantity and its conditions together.
+A supplier may offer the full quantity of green tea only if the buyer also orders another
+product. The quantity can match projected sales while the offer still needs approval.
+Read the calculation and the commercial conditions together.
 
 - **Analysis.** C5 checks the arithmetic. J3a and J3b check the demand basis and
   amount. J5 checks assumptions in questions and actions. J6 checks the proposed sequence.
@@ -101,7 +100,7 @@ inputs even when history is empty. The run record includes the shared text in bo
 
 ## Lead-time decisions
 
-The [purpose of review](design_decisions.md#buyer-decision) is to help the buyer identify the
+The review helps the buyer identify the
 risk, see what remains uncertain and act before the order deadline. The buyer retains authority
 to place the order. Evaluate the duration in a notice separately from its applicability to this
 order. The default is 18 weeks. No single delay is prescribed when the source leaves its duration open.
@@ -124,8 +123,10 @@ discrepancies corrected has a concrete response to recurring paperwork errors. S
 past holds leaves that risk open. Assess each unresolved problem separately.
 
 A pass records the checks performed on that draft. It does not certify the delivery date.
-[Case 24](design_decisions.md#case-24) shows how the same evidence can support two
-estimates with different operational consequences.
+For example, with 21 weeks of stock, a 20-week estimate leaves one week to order.
+A 22-week estimate leaves a one-week gap even with immediate ordering. Either estimate can
+pass when the report explains the assumption, gets the dates right and addresses the risk.
+[Check both timelines in the offline tests.](../tests/test_stock_figures.py)
 
 ## The seven criteria
 
@@ -259,8 +260,7 @@ J4 covers reversed intervals even when the dates themselves are right.
 check interim supply while requesting a decision. If the record requires sign-off before
 placement, urgency does not waive it. J5 checks for an unsupported claim of approval in
 an action. J6 checks for a sequence that bypasses the requirement or creates avoidable
-delay. The buyer decides whom to contact and when to escalate. See the
-[decision and observed limits](design_decisions.md#order-timing).
+delay. The buyer decides whom to contact and when to escalate.
 
 A draft is **ready** only if every blocking check that applies passes; otherwise it **needs
 review**. Warnings are listed and do not change the verdict. A check the judge could not answer
@@ -273,8 +273,6 @@ The email draft flags incomplete checks together and keeps diagnostic details in
 When a blocking code check returns an analysis for correction, the judge first sees a
 later draft. An error first flagged then may have been present in the original. Check
 which attempts the judge actually reviewed before classifying a missed error.
-[Observed review paths and trade-offs](design_decisions.md#evidence-for-the-sequence)
-cover the three code-first returns in the development comparison.
 
 | Draft | Blocking failure | Warning |
 |---|---|---|
@@ -294,3 +292,23 @@ choosing between drafts.
 
 See [model selection](model_selection.md) for the comparisons and
 [the independent check](model_selection.md#independent-check) for pipeline results.
+
+## Model inputs and outputs
+
+The three documents each have a writing, revision and review step. The table lists nine
+types of call. The number of calls in a run depends on the order scope and check results.
+
+| Document | Step | Input | Output |
+|---|---|---|---|
+| Analysis | Write | Stock and planning dates, supplier, calculated item figures and numbered history | Findings, changes, questions, actions and summary in JSON |
+| Analysis | Revise | Original input, preceding analysis and blocking findings with reasons | Complete revised analysis |
+| Analysis | Judge | Source input, proposed analysis and applicable checks | Reasons and verdicts by check ID |
+| Purchase request | Write | Order lines, figures, supported findings, changes and actions | `purpose` and `justification` with source references |
+| Purchase request | Revise | Original input, previous text and blocking findings with reasons | Revised purpose and justification |
+| Purchase request | Judge | Writer input, interpretation rules, draft and checks | P1a–P1c verdicts, combined with P2 and P3 in code |
+| Email | Write | Snapshot date, supplier, ordered items, quantities, dates and questions in scope | `requests` paragraphs for the supplier |
+| Email | Revise | Writer input, privacy instruction and reasons for revision | Replacement `requests` paragraphs |
+| Email | Judge | Writer input, drafted requests and checks after code screening | E1–E7 verdicts in one response |
+
+[Writer prompts](../prompts/) · [Call and revision logic](../services/agents.py) ·
+[Checks and judge instructions](../services/quality_checks.py) · [Worked example](../dev/README.md)

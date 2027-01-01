@@ -1,5 +1,5 @@
 """
-The figures code works out from the stock CSV (docs/stock_figures.md): risk level, the gap,
+The figures code works out from the stock CSV (services/item_grouping.py): risk level, the gap,
 the latest order and delivery dates, the suggested quantity, and the same figures after a
 proposed lead-time change.
 """
@@ -136,7 +136,7 @@ def test_an_overdue_order_keeps_the_date_it_should_have_been_placed(group, analy
     (22, "2026-03-07", "2026-08-08", "Critical", 1, 24, 6269),
 ])
 def test_case_24_lead_time_scenarios(weeks, order_by, arrival, risk, gap, days, cases):
-    """Reproduce the consequences of each assumption in docs/design_decisions.md."""
+    """Check order dates and stock gaps under both lead-time assumptions."""
     snapshot = "2026-03-07"
     item = build_item(snapshot, "812402", "Spicy Cold Noodles 4-pack", "4620", "21")
     assert item["suggested_quantity"] == 5720
